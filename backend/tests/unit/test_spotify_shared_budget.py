@@ -118,9 +118,10 @@ class TestRequestCap:
         manager.get_token = AsyncMock(return_value="token")
         monkeypatch.setattr(_deps, "TokenManager", MagicMock(return_value=manager))
 
-        spotify, _ = await _deps.spotify_client(AsyncMock(), 1)
+        spotify = await _deps.spotify_client(AsyncMock(), 1)
 
         assert spotify._max_retry_after == REQUEST_MAX_RETRY_AFTER_SECONDS
+        assert spotify._on_unauthorized is not None
 
     @pytest.mark.asyncio
     async def test_builder_passes_its_cap_to_its_client(self):

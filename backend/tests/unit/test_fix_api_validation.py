@@ -255,7 +255,7 @@ class TestUnfollowTakesTheSyncLock:
         monkeypatch.setattr(
             podcasts_module,
             "spotify_client",
-            AsyncMock(return_value=(client, SimpleNamespace(force_refresh=AsyncMock()))),
+            AsyncMock(return_value=client),
         )
         return client
 
@@ -315,7 +315,7 @@ class TestSpotifyPlaylistTruncation:
         monkeypatch.setattr(
             playlists_module,
             "spotify_client",
-            AsyncMock(return_value=(client, SimpleNamespace(force_refresh=AsyncMock()))),
+            AsyncMock(return_value=client),
         )
         return client
 
@@ -339,11 +339,10 @@ class TestLinkAndRename:
     def spotify(self, monkeypatch):
         client = MagicMock()
         client.update_playlist_details = AsyncMock()
-        token_manager = MagicMock(get_token=AsyncMock(return_value="token"), force_refresh=AsyncMock())
         monkeypatch.setattr(
             playlists_module,
             "spotify_client",
-            AsyncMock(return_value=(client, token_manager)),
+            AsyncMock(return_value=client),
         )
         return client
 
@@ -387,8 +386,7 @@ class TestLinkPushesName:
     def spotify(self, monkeypatch):
         client = MagicMock()
         client.update_playlist_details = AsyncMock()
-        token_manager = MagicMock(get_token=AsyncMock(return_value="token"), force_refresh=AsyncMock())
-        monkeypatch.setattr(playlists_module, "spotify_client", AsyncMock(return_value=(client, token_manager)))
+        monkeypatch.setattr(playlists_module, "spotify_client", AsyncMock(return_value=client))
         monkeypatch.setattr(playlists_module, "_check_spotify_playlist_link", AsyncMock())
         return client
 

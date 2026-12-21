@@ -390,6 +390,9 @@ async def test_cleanup_finalises_the_log_before_writing_the_rotation_cursor():
         async def get_token(self, *, min_remaining_seconds: int) -> str:
             return "token"
 
+        async def force_refresh(self, _rejected: str | None) -> str:
+            return "token"
+
     with (
         patch_job_sessions(  # A stored cursor of 1 plus a run that reaches every playlist
             # means the cursor resets to 0 — i.e. an actual write.

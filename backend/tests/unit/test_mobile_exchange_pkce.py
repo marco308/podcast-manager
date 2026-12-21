@@ -92,10 +92,11 @@ class TestLogin:
         assert challenge not in response.headers["location"]
 
     @pytest.mark.asyncio
-    async def test_no_challenge_sets_no_cookie(self):
+    async def test_no_challenge_clears_any_old_cookie(self):
         response = await login(redirect_scheme="podcastmanager", code_challenge=None)
         cookies = response.headers.getlist("set-cookie")
-        assert not [c for c in cookies if c.startswith(f"{MOBILE_CHALLENGE_COOKIE}=")]
+        stored = [c for c in cookies if c.startswith(f"{MOBILE_CHALLENGE_COOKIE}=")]
+        assert all("Max-Age=0" in c for c in stored)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("bad", ["short", "a" * 44, "!" * 43, "a" * 42 + "="])
@@ -116,19 +117,18 @@ class TestCallback:
     @pytest.mark.asyncio
     async def test_malformed_challenge_cookie_fails_the_login(self):
         """A planted cookie must not downgrade the login to an unbound code."""
-        with pytest.raises(HTTPException) as exc:
-            await callback(
-                code="authcode",
-                state="the-state",
-                error=None,
-                oauth_state="the-state",
-                oauth_verifier="verifier",
-                mobile_redirect_scheme="podcastmanager",
-                mobile_code_challenge="not-a-challenge",
-                db=AsyncMock(),
-                session_service=AsyncMock(),
-            )
-        assert exc.value.status_code == 400
+        response = await callback(
+            code="authcode",
+            state="the-state",
+            error=None,
+            oauth_state="the-state",
+            oauth_verifier="verifier",
+            mobile_redirect_scheme="podcastmanager",
+            mobile_code_challenge="not-a-challenge",
+            db=AsyncMock(),
+            session_service=AsyncMock(),
+        )
+        assert response.headers["location"] == "podcastmanager://auth/callback?error=login_failed"
 
 
 class TestEndpoint:

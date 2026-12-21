@@ -34,7 +34,7 @@ from app.models.sleep_episode import SleepEpisode
 from app.models.user import User
 from app.services.assignment_rules import ResolvedRule, resolve_rule
 from app.services.credentials import find_reauth_error
-from app.services.spotify import MAX_RETRY_AFTER_SECONDS, SpotifyService
+from app.services.spotify import MAX_RETRY_AFTER_SECONDS, PlaylistTruncatedError, SpotifyService, new_http_client
 from app.services.token_manager import TokenManager
 
 logger = logging.getLogger(__name__)
@@ -59,6 +59,8 @@ def describe_build_failure(exc: BaseException) -> str:
         return reauth_error.user_message
     if isinstance(exc, PlaylistBuildError):
         return "No podcast's episodes could be fetched, so the playlist was left unchanged."
+    if isinstance(exc, PlaylistTruncatedError):
+        return "Spotify failed partway through the update, so the playlist is missing episodes until the next one."
     http_error = _find_http_status_error(exc)
     if http_error is not None:
         status = http_error.response.status_code
@@ -80,6 +82,17 @@ def _find_http_status_error(exc: BaseException) -> httpx.HTTPStatusError | None:
         seen.add(id(current))
         current = current.__cause__ or current.__context__
     return None
+
+
+def _unseen(episodes: list[dict[str, Any]], seen: set[str]) -> list[dict[str, Any]]:
+    """``episodes`` without the unavailable (null) ones and those in ``seen``, which it adds to."""
+    fresh = []
+    for ep in episodes:
+        ep_id = ep.get("id") if ep else None
+        if ep_id and ep_id not in seen:
+            seen.add(ep_id)
+            fresh.append(ep)
+    return fresh
 
 
 def _clip(text: str) -> str:
@@ -263,7 +276,7 @@ class PlaylistBuilder:
         if self._http_client is not None:
             yield
             return
-        async with httpx.AsyncClient() as client:
+        async with new_http_client() as client:
             self._http_client = client
             try:
                 yield
@@ -275,10 +288,9 @@ class PlaylistBuilder:
     async def _get_spotify_client(self) -> SpotifyService:
         """Get authenticated Spotify client with a freshly-checked token.
 
-        The bearer token returned here is suitable for reads. Writes should
-        re-acquire a token via ``self._token_manager.get_token(...)`` and
-        pass ``on_unauthorized=self._token_manager.force_refresh`` so a 401
-        triggered by mid-flight expiry can be recovered.
+        Call it again right before a write that follows a long read, so the
+        write starts on a token with time left. A 401 in between is recovered
+        by the client itself.
         """
         access_token = await self._token_manager.get_token(min_remaining_seconds=300)
         if self._spotify is None:
@@ -286,6 +298,7 @@ class PlaylistBuilder:
                 access_token=access_token,
                 client=self._http_client,
                 max_retry_after=self._max_retry_after,
+                on_unauthorized=self._token_manager.force_refresh,
             )
         else:
             # Refresh the cached client's token so any subsequent reads
@@ -377,10 +390,11 @@ class PlaylistBuilder:
         """
         wanted = wanted or self._is_unplayed
         items: list[dict[str, Any]] = []
+        seen: set[str] = set()
         unplayed = 0
         offset = 0
-        while len(items) < MAX_EPISODES_PER_SHOW:
-            limit = min(PAGE_SIZE, MAX_EPISODES_PER_SHOW - len(items))
+        while offset < MAX_EPISODES_PER_SHOW:
+            limit = min(PAGE_SIZE, MAX_EPISODES_PER_SHOW - offset)
             if offset == 0 and first is not None:
                 data = first
             else:
@@ -388,9 +402,12 @@ class PlaylistBuilder:
             page = data.get("items", [])
             if not page:
                 return items, True
-            items.extend(page)
+            # A release between two reads shifts the offsets, so a page can
+            # repeat the end of the one before it.
+            fresh = _unseen(page, seen)
+            items.extend(fresh)
             offset += len(page)
-            unplayed += sum(1 for ep in page if wanted(ep))
+            unplayed += sum(1 for ep in fresh if wanted(ep))
             if need is not None and unplayed >= need:
                 return items, not data.get("next")
             if not data.get("next"):
@@ -457,15 +474,7 @@ class PlaylistBuilder:
 
         # A release between two reads shifts offsets by one; drop any
         # episode seen twice rather than double-adding it.
-        seen: set[str] = set()
-        merged: list[dict[str, Any]] = []
-        for ep in candidates:
-            ep_id = ep.get("id") if ep else None
-            if not ep_id or ep_id in seen:
-                continue
-            seen.add(ep_id)
-            merged.append(ep)
-        return merged, complete
+        return _unseen(candidates, set()), complete
 
     async def _walk_from_head_fallback(
         self, spotify: SpotifyService, show_id: str
@@ -735,7 +744,6 @@ class PlaylistBuilder:
             name=playlist.name,
             description=spotify_playlist_description(playlist.name),
             public=False,
-            on_unauthorized=self._token_manager.force_refresh,
         )
 
         # Save the Spotify playlist ID — commit, not just flush. The playlist
@@ -772,6 +780,17 @@ class PlaylistBuilder:
         async with self._shared_http_client():
             return await self._update_playlist(playlist)
 
+    @staticmethod
+    def _skipped(playlist: Playlist) -> PlaylistUpdateResult:
+        logger.info(f"Skipping disabled playlist '{playlist.name}'")
+        return PlaylistUpdateResult(
+            playlist_id=playlist.id,
+            playlist_name=playlist.name,
+            success=True,
+            episode_count=0,
+            skipped=True,
+        )
+
     async def _update_playlist(self, playlist: Playlist) -> PlaylistUpdateResult:
         """Update a single playlist based on its assigned podcasts.
 
@@ -788,23 +807,13 @@ class PlaylistBuilder:
         # so no caller can write one by accident; the routers refuse a manual
         # run before they get this far.
         if not playlist.is_enabled:
-            logger.info(f"Skipping disabled playlist '{playlist.name}'")
-            return PlaylistUpdateResult(
-                playlist_id=playlist.id,
-                playlist_name=playlist.name,
-                success=True,
-                episode_count=0,
-                skipped=True,
-            )
+            return self._skipped(playlist)
 
         # Read before anything can fail: after a failed flush the row is
         # expired and unreadable until the session is rolled back.
         playlist_id, playlist_name = playlist.id, playlist.name
 
         try:
-            # Ensure Spotify playlist exists (create if needed)
-            spotify_playlist_id = await self._ensure_spotify_playlist(playlist)
-
             # Build episode list (may take many minutes for users with deep
             # back-catalogues — issue #89). Raises PlaylistBuildError rather
             # than returning an empty list when every fetch failed, so a
@@ -819,10 +828,17 @@ class PlaylistBuilder:
             # where the token expires between this check and Spotify
             # actually processing the request.
             spotify = await self._get_spotify_client()
+            # The build can take minutes and PATCH /playlists/{id} doesn't wait
+            # for it, so act on the row as it is now: disabled means don't
+            # write, and a changed link means write to the new one (issue #435).
+            await self._db.refresh(playlist)
+            if not playlist.is_enabled:
+                return self._skipped(playlist)
+            # Creates the Spotify playlist if there isn't one yet.
+            spotify_playlist_id = await self._ensure_spotify_playlist(playlist)
             await spotify.replace_playlist_items(
                 spotify_playlist_id,
                 episode_uris,
-                on_unauthorized=self._token_manager.force_refresh,
             )
 
             # Update last_updated_at — and commit, together with any unplayed
@@ -926,14 +942,14 @@ class PlaylistBuilder:
         results = []
         async with self._shared_http_client():
             for playlist in playlists:
-                # A failed update rolls the session back, which expires every
-                # loaded row; reload before touching it rather than lazy-loading.
-                if sa_inspect(playlist).expired_attributes:
-                    try:
-                        await self._db.refresh(playlist)
-                    except Exception as e:
-                        logger.warning(f"Skipping playlist {sa_inspect(playlist).identity}: could not reload it: {e}")
-                        continue
+                # Reload: this playlist may have been disabled, relinked or
+                # changed while the ones before it were built (issue #435), and
+                # a failed update expires every loaded row.
+                try:
+                    await self._db.refresh(playlist)
+                except Exception as e:
+                    logger.warning(f"Skipping playlist {sa_inspect(playlist).identity}: could not reload it: {e}")
+                    continue
                 result = await self.update_playlist(playlist)
                 results.append(result)
 

@@ -25,7 +25,7 @@ import pytest
 
 from app.jobs import scheduler, sync_log
 from app.services.playlist_builder import EpisodeFetchError, PlaylistBuilder
-from app.services.spotify import MAX_RETRY_AFTER_SECONDS, SpotifyService
+from app.services.spotify import MAX_RETRIES, MAX_RETRY_AFTER_SECONDS, PlaylistTruncatedError, SpotifyService
 
 ITEMS_URL = "https://api.spotify.com/v1/playlists/p1/items"
 
@@ -73,20 +73,21 @@ class TestReplaceRetriesATruncatingFailure:
 
         transport, calls = _recording_transport(respond)
         async with httpx.AsyncClient(transport=transport) as client:
-            with pytest.raises(httpx.HTTPStatusError):
+            with pytest.raises(PlaylistTruncatedError):
                 await SpotifyService(access_token="t", client=client).replace_playlist_items("p1", _uris(150))
 
         assert calls == [("PUT", 100), ("POST", 50), ("PUT", 100), ("POST", 50)]
 
     @pytest.mark.asyncio
-    async def test_failed_put_is_not_retried(self):
-        """The PUT failing leaves the playlist as it was — nothing to repair."""
+    async def test_failed_put_does_not_restart_the_replace(self):
+        """The PUT failing leaves the playlist as it was: nothing to repair beyond
+        the request layer's own retries."""
         transport, calls = _recording_transport(lambda n, request: httpx.Response(500, json={}))
         async with httpx.AsyncClient(transport=transport) as client:
             with pytest.raises(httpx.HTTPStatusError):
                 await SpotifyService(access_token="t", client=client).replace_playlist_items("p1", _uris(150))
 
-        assert calls == [("PUT", 100)]
+        assert calls == [("PUT", 100)] * MAX_RETRIES
 
     @pytest.mark.asyncio
     async def test_rate_limited_append_is_not_retried(self):
@@ -97,10 +98,10 @@ class TestReplaceRetriesATruncatingFailure:
 
         transport, calls = _recording_transport(respond)
         async with httpx.AsyncClient(transport=transport) as client:
-            with pytest.raises(httpx.HTTPStatusError) as exc_info:
+            with pytest.raises(PlaylistTruncatedError) as exc_info:
                 await SpotifyService(access_token="t", client=client).replace_playlist_items("p1", _uris(150))
 
-        assert exc_info.value.response.status_code == 429
+        assert exc_info.value.__cause__.response.status_code == 429
         assert calls == [("PUT", 100), ("POST", 50)]
 
     @pytest.mark.asyncio
@@ -201,6 +202,8 @@ class TestUpdateResultCarriesTheException:
         playlist.name = "Top 401"
         builder = PlaylistBuilder(AsyncMock(), MagicMock(), token_manager=MagicMock())
         error = _http_error(429, "PUT")
+        builder._build_playlist_content = AsyncMock(return_value=([], []))
+        builder._get_spotify_client = AsyncMock()
         builder._ensure_spotify_playlist = AsyncMock(side_effect=error)
 
         result = await builder.update_playlist(playlist)

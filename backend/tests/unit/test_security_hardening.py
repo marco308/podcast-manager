@@ -17,9 +17,10 @@ import itertools
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 import pytest_asyncio
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
@@ -69,6 +70,11 @@ async def _callback(db):
     )
 
 
+def _login_error(response) -> str | None:
+    """The error code a callback redirect carries, or None for a login that worked."""
+    return httpx.URL(response.headers["location"]).params.get("error")
+
+
 @pytest_asyncio.fixture
 async def maker(tmp_path):
     """A file-backed database, so concurrent callbacks get separate
@@ -99,11 +105,9 @@ class TestOwnerSpotifyId:
         _patch_spotify(monkeypatch, ["intruder"])
 
         async with maker() as db:
-            with pytest.raises(HTTPException) as exc_info:
-                await _callback(db)
+            response = await _callback(db)
 
-        assert exc_info.value.status_code == 403
-        assert "single-user" in exc_info.value.detail
+        assert _login_error(response) == "not_owner"
         assert await _user_ids(maker) == []
 
     @pytest.mark.asyncio
@@ -114,7 +118,7 @@ class TestOwnerSpotifyId:
         async with maker() as db:
             response = await _callback(db)
 
-        assert response.status_code == 302
+        assert _login_error(response) is None
         assert await _user_ids(maker) == ["owner"]
 
     @pytest.mark.asyncio
@@ -125,10 +129,9 @@ class TestOwnerSpotifyId:
         async with maker() as db:
             await _callback(db)
         async with maker() as db:
-            with pytest.raises(HTTPException) as exc_info:
-                await _callback(db)
+            response = await _callback(db)
 
-        assert exc_info.value.status_code == 403
+        assert _login_error(response) == "registration_closed"
         assert await _user_ids(maker) == ["first"]
 
 
@@ -143,8 +146,7 @@ class TestConcurrentRegistration:
 
         results = await asyncio.gather(attempt(), attempt(), return_exceptions=True)
 
-        refused = [r for r in results if isinstance(r, HTTPException)]
-        assert len(refused) == 1 and refused[0].status_code == 403, results
+        assert sorted(str(_login_error(r)) for r in results) == ["None", "registration_closed"]
         assert len(await _user_ids(maker)) == 1
 
     @pytest.mark.asyncio
@@ -157,7 +159,7 @@ class TestConcurrentRegistration:
 
         results = await asyncio.gather(attempt(), attempt(), return_exceptions=True)
 
-        assert all(r.status_code == 302 for r in results), results
+        assert [_login_error(r) for r in results] == [None, None]
         assert await _user_ids(maker) == ["alice"]
 
 

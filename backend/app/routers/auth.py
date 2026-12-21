@@ -119,7 +119,7 @@ async def get_current_session(
     session = await session_service.get_session(db, session_id)
 
     if not session:
-        logger.warning(f"Session not found or expired: {session_id[:8]}...")
+        logger.warning("Session not found or expired")
         raise HTTPException(status_code=401, detail="Session expired or invalid")
 
     # Update last accessed timestamp
@@ -164,6 +164,39 @@ MOBILE_CHALLENGE_COOKIE = "mobile_code_challenge"
 ALLOWED_REDIRECT_SCHEMES: set[str] = {"podcastmanager"}
 
 
+class LoginFailed(Exception):
+    """A login that can't be completed; ``code`` tells the client why.
+
+    The codes are ours and fixed, never text from Spotify or the URL, because
+    the callback puts them in a redirect. Clients word them:
+    ``access_denied`` (cancelled on Spotify's page), ``registration_closed``,
+    ``not_owner``, ``login_expired`` (state or PKCE cookies gone or stale) and
+    ``login_failed`` (anything else).
+    """
+
+    def __init__(self, code: str, reason: str) -> None:
+        super().__init__(reason)
+        self.code = code
+
+
+def _oauth_cookie_kwargs() -> dict:
+    kwargs: dict = {"path": "/"}
+    if settings.COOKIE_DOMAIN:
+        kwargs["domain"] = settings.COOKIE_DOMAIN
+    return kwargs
+
+
+def _clear_oauth_cookies(response: Response, *names: str) -> None:
+    """Drop the cookies of a login attempt: all of them, or just ``names``."""
+    for name in names or (
+        OAUTH_STATE_COOKIE_NAME,
+        OAUTH_VERIFIER_COOKIE_NAME,
+        MOBILE_REDIRECT_COOKIE,
+        MOBILE_CHALLENGE_COOKIE,
+    ):
+        response.delete_cookie(key=name, **_oauth_cookie_kwargs())
+
+
 @router.get("/login")
 async def login(
     redirect_scheme: str | None = Query(None),
@@ -174,8 +207,9 @@ async def login(
     Args:
         redirect_scheme: Optional custom URL scheme for mobile apps (e.g. "podcastmanager").
             When provided, the OAuth callback will redirect to
-            ``{redirect_scheme}://auth/callback?session_id=...&csrf_token=...``
-            instead of the frontend URL.
+            ``{redirect_scheme}://auth/callback?code=...`` (a single-use code to
+            redeem at ``/auth/mobile-exchange``), or ``?error=...`` if the login
+            fails, instead of the frontend URL.
             Must be one of the allowed schemes.
         code_challenge: Optional ``BASE64URL(SHA256(code_verifier))`` from the
             mobile app. When provided, the exchange code issued at the callback
@@ -206,18 +240,23 @@ async def login(
         "secure": True,
         "samesite": "lax",
         "max_age": OAUTH_STATE_MAX_AGE,
-        "path": "/",
+        **_oauth_cookie_kwargs(),
     }
-    if settings.COOKIE_DOMAIN:
-        state_cookie_settings["domain"] = settings.COOKIE_DOMAIN
     response.set_cookie(key=OAUTH_STATE_COOKIE_NAME, value=state, **state_cookie_settings)
     response.set_cookie(key=OAUTH_VERIFIER_COOKIE_NAME, value=code_verifier, **state_cookie_settings)
 
-    # Store mobile redirect scheme if provided (for iOS/Android OAuth flow)
+    # Store mobile redirect scheme if provided (for iOS/Android OAuth flow).
+    # Whatever this login doesn't set is cleared: left over from an app login
+    # abandoned in the same browser, it would send this one to the app too
+    # (issue #436).
     if redirect_scheme:
         response.set_cookie(key=MOBILE_REDIRECT_COOKIE, value=redirect_scheme, **state_cookie_settings)
-        if code_challenge:
-            response.set_cookie(key=MOBILE_CHALLENGE_COOKIE, value=code_challenge, **state_cookie_settings)
+    else:
+        _clear_oauth_cookies(response, MOBILE_REDIRECT_COOKIE)
+    if code_challenge:
+        response.set_cookie(key=MOBILE_CHALLENGE_COOKIE, value=code_challenge, **state_cookie_settings)
+    else:
+        _clear_oauth_cookies(response, MOBILE_CHALLENGE_COOKIE)
 
     return response
 
@@ -250,11 +289,7 @@ async def _upsert_user(
         # Block new registrations if a user already exists (single-user app)
         existing_user_count = await db.execute(select(func.count()).select_from(User))
         if existing_user_count.scalar() > 0:
-            logger.warning(f"Rejected sign-up attempt from Spotify ID: {profile['id']}")
-            raise HTTPException(
-                status_code=403,
-                detail="Registration is closed. This is a single-user application.",
-            )
+            raise LoginFailed("registration_closed", "sign-up attempt, but this server already has its user")
 
         user = User(
             spotify_id=profile["id"],
@@ -265,7 +300,7 @@ async def _upsert_user(
             token_expires_at=token_data["expires_at"],
         )
         db.add(user)
-        logger.info(f"Created new user for Spotify ID: {profile['id']}")
+        logger.info("Created new user")
 
     await db.flush()
     await db.commit()
@@ -289,39 +324,12 @@ async def callback(
 
     Exchanges the authorization code for tokens, creates/updates user,
     creates a database session, sets cookies, then redirects to frontend.
+
+    A login that fails ends in a redirect as well, to the web login page or
+    back to the app, with the :class:`LoginFailed` code as ``error``. This is a
+    page the user's browser is sitting on, so a JSON error would leave them
+    stuck there (issue #436).
     """
-    # `error` is attacker-controlled (anyone can hit this URL); strip line
-    # breaks so it can't forge extra log lines.
-    if error:
-        error = error.replace("\r", " ").replace("\n", " ")
-    logger.info(f"Callback received: code={'present' if code else 'missing'}, error={error}")
-
-    if error:
-        logger.error(f"OAuth error: {error}")
-        raise HTTPException(status_code=400, detail=f"OAuth error: {error}")
-
-    if not code:
-        logger.error("No authorization code provided")
-        raise HTTPException(status_code=400, detail="No authorization code provided")
-
-    # Validate OAuth state parameter to prevent CSRF attacks
-    if not state or not oauth_state:
-        logger.error("Missing OAuth state parameter or state cookie")
-        raise HTTPException(status_code=400, detail="Missing OAuth state parameter")
-
-    # Compare as bytes — compare_digest raises TypeError on non-ASCII str
-    # input, which would turn an attacker-supplied state into a 500 (issue #182).
-    if not secrets.compare_digest(state.encode(), oauth_state.encode()):
-        logger.error("OAuth state mismatch - possible CSRF attack")
-        raise HTTPException(status_code=400, detail="OAuth state mismatch")
-
-    # PKCE: the matching verifier was stashed in an httpOnly cookie at /login.
-    # If it's missing the flow was likely forged or the cookie was cleared
-    # mid-flow — either way, don't attempt the exchange.
-    if not oauth_verifier:
-        logger.error("Missing PKCE verifier cookie on callback")
-        raise HTTPException(status_code=400, detail="Missing PKCE verifier")
-
     # Re-validate the mobile redirect scheme against the allowlist. /login
     # validates it on the way in, but the cookie itself is attacker-writable
     # when COOKIE_DOMAIN spans subdomains — a planted value would exfiltrate
@@ -331,99 +339,138 @@ async def callback(
         logger.warning(f"Ignoring disallowed mobile redirect scheme cookie: {mobile_redirect_scheme!r}")
         mobile_redirect_scheme = None
 
-    # Same for the challenge cookie: a malformed one fails the login rather
-    # than quietly downgrading it to an unbound exchange code (issue #307).
+    try:
+        return await _complete_login(
+            code=code,
+            state=state,
+            error=error,
+            oauth_state=oauth_state,
+            oauth_verifier=oauth_verifier,
+            mobile_redirect_scheme=mobile_redirect_scheme,
+            mobile_code_challenge=mobile_code_challenge,
+            db=db,
+            session_service=session_service,
+        )
+    except LoginFailed as e:
+        logger.warning(f"Login failed ({e.code}): {e}")
+        failure = e.code
+    except Exception as e:
+        logger.exception(f"OAuth callback failed: {str(e)}")
+        failure = "login_failed"
+
+    await db.rollback()
+    target = f"{mobile_redirect_scheme}://auth/callback" if mobile_redirect_scheme else f"{settings.FRONTEND_URL}/login"
+    response = RedirectResponse(url=f"{target}?error={failure}", status_code=302)
+    _clear_oauth_cookies(response)
+    return response
+
+
+async def _complete_login(
+    *,
+    code: str | None,
+    state: str | None,
+    error: str | None,
+    oauth_state: str | None,
+    oauth_verifier: str | None,
+    mobile_redirect_scheme: str | None,
+    mobile_code_challenge: str | None,
+    db: AsyncSession,
+    session_service: SessionService,
+) -> RedirectResponse:
+    """The successful half of :func:`callback`; raises :class:`LoginFailed` otherwise."""
+    # `error` is attacker-controlled (anyone can hit this URL); strip line
+    # breaks so it can't forge extra log lines.
+    if error:
+        error = error.replace("\r", " ").replace("\n", " ")
+    logger.info(f"Callback received: code={'present' if code else 'missing'}, error={error}")
+
+    if error:
+        raise LoginFailed("access_denied" if error == "access_denied" else "login_failed", f"Spotify said {error!r}")
+
+    if not code:
+        raise LoginFailed("login_failed", "no authorization code provided")
+
+    # Validate OAuth state parameter to prevent CSRF attacks
+    if not state or not oauth_state:
+        raise LoginFailed("login_expired", "missing OAuth state parameter or state cookie")
+
+    # Compare as bytes — compare_digest raises TypeError on non-ASCII str
+    # input, which would turn an attacker-supplied state into a 500 (issue #182).
+    if not secrets.compare_digest(state.encode(), oauth_state.encode()):
+        raise LoginFailed("login_expired", "OAuth state mismatch, possible CSRF attack")
+
+    # PKCE: the matching verifier was stashed in an httpOnly cookie at /login.
+    # If it's missing the flow was likely forged or the cookie was cleared
+    # mid-flow — either way, don't attempt the exchange.
+    if not oauth_verifier:
+        raise LoginFailed("login_expired", "missing PKCE verifier cookie")
+
+    # A malformed challenge cookie fails the login rather than quietly downgrading it
+    # to an unbound exchange code (issue #307).
     if mobile_code_challenge is not None and not is_valid_code_challenge(mobile_code_challenge):
-        logger.error("Malformed mobile code challenge cookie on callback")
-        raise HTTPException(status_code=400, detail="Invalid code challenge")
+        raise LoginFailed("login_failed", "malformed mobile code challenge cookie")
 
     encryption = get_encryption_service()
 
-    try:
-        # Exchange code for tokens (with PKCE verifier)
-        spotify = SpotifyService()
-        token_data = await spotify.exchange_code_for_tokens(code, code_verifier=oauth_verifier)
-        logger.info("Successfully exchanged code for tokens")
+    # Exchange code for tokens (with PKCE verifier)
+    spotify = SpotifyService()
+    token_data = await spotify.exchange_code_for_tokens(code, code_verifier=oauth_verifier)
+    logger.info("Successfully exchanged code for tokens")
 
-        # Get user profile
-        spotify_with_token = SpotifyService(access_token=token_data["access_token"])
-        profile = await spotify_with_token.get_current_user()
-        logger.info(f"Got Spotify profile: {profile.get('id')}")
+    # Get user profile
+    spotify_with_token = SpotifyService(access_token=token_data["access_token"])
+    profile = await spotify_with_token.get_current_user()
 
-        # With OWNER_SPOTIFY_ID set, only that account may sign in — checked
-        # before the database is touched, so it also guards the first sign-in
-        # on a fresh deployment, which the user-count rule below can't.
-        if settings.OWNER_SPOTIFY_ID and profile["id"] != settings.OWNER_SPOTIFY_ID:
-            logger.warning(f"Rejected sign-in from non-owner Spotify ID: {profile['id']}")
-            raise HTTPException(
-                status_code=403,
-                detail="Sign-in is restricted to this server's owner. This is a single-user application.",
-            )
+    # With OWNER_SPOTIFY_ID set, only that account may sign in — checked
+    # before the database is touched, so it also guards the first sign-in
+    # on a fresh deployment, which the user-count rule below can't.
+    if settings.OWNER_SPOTIFY_ID and profile["id"] != settings.OWNER_SPOTIFY_ID:
+        raise LoginFailed("not_owner", "sign-in from a Spotify account that isn't OWNER_SPOTIFY_ID")
 
-        # Encrypt tokens
-        encrypted_access = encryption.encrypt(token_data["access_token"])
-        encrypted_refresh = encryption.encrypt(token_data["refresh_token"])
+    # Encrypt tokens
+    encrypted_access = encryption.encrypt(token_data["access_token"])
+    encrypted_refresh = encryption.encrypt(token_data["refresh_token"])
 
-        async with _registration_lock:
-            user = await _upsert_user(db, profile, token_data, encrypted_access, encrypted_refresh)
+    async with _registration_lock:
+        user = await _upsert_user(db, profile, token_data, encrypted_access, encrypted_refresh)
 
-        # Rotate sessions on login: invalidate any prior sessions for this user so a
-        # compromised session cannot survive re-authentication. This also doubles as
-        # "sign out everywhere" for the user when they re-complete OAuth.
-        await session_service.delete_user_sessions(db, user.id)
+    # Rotate sessions on login: invalidate any prior sessions for this user so a
+    # compromised session cannot survive re-authentication. This also doubles as
+    # "sign out everywhere" for the user when they re-complete OAuth.
+    await session_service.delete_user_sessions(db, user.id)
 
-        # Create database-backed session
-        session, session_id = await session_service.create_session(db, user.id)
-        await db.commit()
-        logger.info(f"Created session for user {user.id}")
+    # Create database-backed session
+    session, session_id = await session_service.create_session(db, user.id)
+    await db.commit()
+    logger.info(f"Created session for user {user.id}")
 
-        # Clear OAuth cookies
-        delete_kwargs: dict = {"path": "/"}
-        if settings.COOKIE_DOMAIN:
-            delete_kwargs["domain"] = settings.COOKIE_DOMAIN
-
-        # Mobile flow: never ship the session_id/csrf_token through the URL.
-        # Instead mint a single-use 2-minute exchange code; the app redeems it
-        # at POST /api/auth/mobile-exchange to get the real credentials in a
-        # JSON response body, which keeps them out of URLs and logs. When the
-        # app sent a PKCE challenge to /login the code is bound to it, so a
-        # hijacked callback URL is useless without the app's verifier (#307).
-        if mobile_redirect_scheme:
-            exchange_code = await issue_exchange_code(
-                session_id=session_id,
-                csrf_token=session.csrf_token,
-                code_challenge=mobile_code_challenge,
-            )
-            redirect_url = f"{mobile_redirect_scheme}://auth/callback?code={exchange_code}"
-            response = RedirectResponse(url=redirect_url, status_code=302)
-            response.delete_cookie(key=OAUTH_STATE_COOKIE_NAME, **delete_kwargs)
-            response.delete_cookie(key=OAUTH_VERIFIER_COOKIE_NAME, **delete_kwargs)
-            response.delete_cookie(key=MOBILE_REDIRECT_COOKIE, **delete_kwargs)
-            response.delete_cookie(key=MOBILE_CHALLENGE_COOKIE, **delete_kwargs)
-            logger.info("Redirecting to mobile app with exchange code")
-            return response
-
-        # Web flow: redirect to frontend with cookies. FRONTEND_URL is
-        # normalised (trailing slash stripped) by Settings itself.
-        response = RedirectResponse(url=settings.FRONTEND_URL, status_code=302)
-        set_session_cookies(response, session, session_id)
-        response.delete_cookie(key=OAUTH_STATE_COOKIE_NAME, **delete_kwargs)
-        response.delete_cookie(key=OAUTH_VERIFIER_COOKIE_NAME, **delete_kwargs)
-        # Also clears any disallowed scheme cookie ignored above (issue #172).
-        response.delete_cookie(key=MOBILE_REDIRECT_COOKIE, **delete_kwargs)
-        response.delete_cookie(key=MOBILE_CHALLENGE_COOKIE, **delete_kwargs)
-
-        logger.info("Redirecting to frontend with session cookie")
+    # Mobile flow: never ship the session_id/csrf_token through the URL.
+    # Instead mint a single-use 2-minute exchange code; the app redeems it
+    # at POST /api/auth/mobile-exchange to get the real credentials in a
+    # JSON response body, which keeps them out of URLs and logs. When the
+    # app sent a PKCE challenge to /login the code is bound to it, so a
+    # hijacked callback URL is useless without the app's verifier (#307).
+    if mobile_redirect_scheme:
+        exchange_code = await issue_exchange_code(
+            session_id=session_id,
+            csrf_token=session.csrf_token,
+            code_challenge=mobile_code_challenge,
+        )
+        redirect_url = f"{mobile_redirect_scheme}://auth/callback?code={exchange_code}"
+        response = RedirectResponse(url=redirect_url, status_code=302)
+        _clear_oauth_cookies(response)
+        logger.info("Redirecting to mobile app with exchange code")
         return response
 
-    except HTTPException:
-        # Deliberate rejections (e.g. the single-user registration gate above)
-        # carry their own status and message — don't flatten them into a
-        # generic "Authentication failed" (issue #152).
-        raise
-    except Exception as e:
-        logger.exception(f"OAuth callback failed: {str(e)}")
-        raise HTTPException(status_code=400, detail="Authentication failed") from None
+    # Web flow: redirect to frontend with cookies. FRONTEND_URL is
+    # normalised (trailing slash stripped) by Settings itself.
+    response = RedirectResponse(url=settings.FRONTEND_URL, status_code=302)
+    set_session_cookies(response, session, session_id)
+    # Also clears any disallowed scheme cookie the callback ignored (issue #172).
+    _clear_oauth_cookies(response)
+
+    logger.info("Redirecting to frontend with session cookie")
+    return response
 
 
 class MobileExchangeRequest(BaseModel):

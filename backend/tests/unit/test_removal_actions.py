@@ -65,14 +65,12 @@ def _status_error(status: int) -> httpx.HTTPStatusError:
 
 @pytest.fixture
 def spotify(monkeypatch):
-    """Stub the Spotify client and token manager the playlist router builds."""
+    """Stub the Spotify client the playlist router builds."""
     client = MagicMock()
     client.unfollow_playlist = AsyncMock()
     client.update_playlist_details = AsyncMock()
 
-    token_manager = MagicMock()
-    token_manager.force_refresh = AsyncMock(return_value="token")
-    monkeypatch.setattr(playlists_module, "spotify_client", AsyncMock(return_value=(client, token_manager)))
+    monkeypatch.setattr(playlists_module, "spotify_client", AsyncMock(return_value=client))
     return client
 
 

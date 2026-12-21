@@ -12,7 +12,7 @@ Usage::
 
     tm = TokenManager(user_id=user.id)
     token = await tm.get_token(min_remaining_seconds=300)
-    # ... pass token + tm.force_refresh as on_unauthorized callback ...
+    spotify = SpotifyService(access_token=token, on_unauthorized=tm.force_refresh)
 """
 
 from __future__ import annotations
@@ -129,7 +129,7 @@ class TokenManager:
         """Refresh after a 401 and return the new bearer token.
 
         Intended as the ``on_unauthorized`` callback for
-        :func:`SpotifyService._request_with_retry`, which passes the token
+        :class:`SpotifyService`, whose request layer passes the token
         Spotify just rejected. When Spotify returns 401 we want a refresh even
         if the cached expiry says we should still be valid (clock skew,
         revoked token, etc.) — unless another caller already refreshed while

@@ -172,14 +172,46 @@ class TestPlaylistRun:
         user = await _seed_playlists(db)
 
         async def on_build(playlist):
-            if playlist.id == 1:
-                playlist.user_id = None  # NOT NULL — the commit will fail
             return ["spotify:episode:a"], []
 
-        results = await _builder(db, user, on_build).update_all_playlists()
+        async def on_write(spotify_playlist_id, uris):
+            if spotify_playlist_id == "sp-1":
+                (await db.get(Playlist, 1)).user_id = None  # NOT NULL — the commit will fail
+
+        builder = _builder(db, user, on_build)
+        (await builder._get_spotify_client()).replace_playlist_items.side_effect = on_write
+        results = await builder.update_all_playlists()
 
         assert [(r.playlist_name, r.success) for r in results] == [("First", False), ("Second", True)]
         rows = dict((await db.execute(text("SELECT name, last_updated_at FROM playlists"))).all())
         assert rows["First"] is None
         assert rows["Second"] is not None
         await other_write()
+
+
+class TestPlaylistChangedMidRun:
+    """Issue #435: PATCH /playlists/{id} doesn't wait for a run, so a run
+    has to act on the row as it is when it writes."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("change", "written"),
+        [("is_enabled = 0", ["sp-1"]), ("spotify_playlist_id = 'sp-new'", ["sp-1", "sp-new"])],
+        ids=["disabled", "relinked"],
+    )
+    @pytest.mark.parametrize("while_building", [1, 2])
+    async def test_change_is_respected(self, dbs, change, written, while_building):
+        db, _ = dbs
+        user = await _seed_playlists(db)
+
+        async def on_build(playlist):
+            if playlist.id == while_building:
+                async with db.bind.begin() as other:
+                    await other.execute(text(f"UPDATE playlists SET {change} WHERE id = 2"))
+            return ["spotify:episode:a"], []
+
+        builder = _builder(db, user, on_build)
+        await builder.update_all_playlists()
+
+        writes = (await builder._get_spotify_client()).replace_playlist_items.await_args_list
+        assert [call.args[0] for call in writes] == written

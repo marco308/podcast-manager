@@ -324,8 +324,7 @@ class TestPodcastShapes:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("reconciled", [True, False])
     async def test_sync(self, client, monkeypatch, reconciled):
-        spotify = (MagicMock(), SimpleNamespace(force_refresh=AsyncMock()))
-        monkeypatch.setattr(podcasts_module, "spotify_client", AsyncMock(return_value=spotify))
+        monkeypatch.setattr(podcasts_module, "spotify_client", AsyncMock())
         result = LibrarySyncResult(synced=5, new=1, missing=0, removed=0, reconciled=reconciled)
         monkeypatch.setattr(podcasts_module, "sync_library", AsyncMock(return_value=result))
         body = (await client.post("/podcasts/sync")).json()
@@ -341,8 +340,7 @@ class TestPodcastShapes:
     @pytest.mark.asyncio
     async def test_unfollow(self, client, monkeypatch):
         spotify = MagicMock(unfollow_show=AsyncMock())
-        token_manager = SimpleNamespace(force_refresh=AsyncMock())
-        monkeypatch.setattr(podcasts_module, "spotify_client", AsyncMock(return_value=(spotify, token_manager)))
+        monkeypatch.setattr(podcasts_module, "spotify_client", AsyncMock(return_value=spotify))
         body = (await client.delete("/podcasts/1")).json()
         assert body == {"message": "Successfully unfollowed 'Show 1'"}
 

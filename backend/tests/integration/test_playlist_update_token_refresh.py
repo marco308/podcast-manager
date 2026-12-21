@@ -34,14 +34,13 @@ async def test_request_with_retry_recovers_from_401_via_callback():
     transport = httpx.MockTransport(_handler)
     callback = AsyncMock(return_value="fresh")
     async with httpx.AsyncClient(transport=transport) as client:
-        service = SpotifyService(access_token="stale", client=client)
+        service = SpotifyService(access_token="stale", client=client, on_unauthorized=callback)
         response = await service._request_with_retry(
             client,
             "PUT",
             "https://api.spotify.com/v1/playlists/p1/items",
             headers={"Authorization": "Bearer stale"},
             json={"uris": ["spotify:episode:abc"]},
-            on_unauthorized=callback,
         )
 
     assert response.status_code == 200
@@ -117,11 +116,10 @@ async def test_long_get_then_put_uses_fresh_token():
 
         transport = httpx.MockTransport(_handler)
         async with httpx.AsyncClient(transport=transport) as client:
-            service = SpotifyService(access_token=token_for_write, client=client)
+            service = SpotifyService(access_token=token_for_write, client=client, on_unauthorized=tm.force_refresh)
             await service.replace_playlist_items(
                 "playlist-id",
                 ["spotify:episode:1"],
-                on_unauthorized=tm.force_refresh,
             )
 
     assert seen_auth_on_put == ["Bearer fresh-token"], (
