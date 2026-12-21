@@ -199,18 +199,26 @@ function PlaylistFormModalContent({ open, playlist, onClose, onSaved }: Playlist
   const reorderPodcasts = useReorderPlaylistPodcasts();
   const { data: allPodcasts } = usePodcasts();
   const spotifyPlaylists = useSpotifyPlaylists(open);
-  // Current members, only needed when editing. The body is not rendered
-  // until they arrive so the editor can start from them.
+  // Current members, only needed when editing, and always re-read on open:
+  // the cache can't know about a podcast added from another device.
   // A failed load gets an error with a retry instead of an endless spinner.
   const {
     data: members,
-    isLoading: membersLoading,
     error: membersError,
     refetch: refetchMembers,
     isFetching: membersFetching,
-  } = usePlaylistPodcasts(playlist?.id ?? 0);
-  const membersReady = !playlist || (!membersLoading && members !== undefined);
-  const initialRows = playlist && members ? rowsFor(members) : [];
+  } = usePlaylistPodcasts(playlist?.id ?? 0, { alwaysRefetch: true });
+  // The members as they were when the form opened, taken once. The editor
+  // starts from this list and Save compares the draft with the same list: a
+  // podcast that arrives in a later refetch was never on screen, so it must
+  // not look like one the user removed (issue #431). The body is not
+  // rendered until the snapshot exists.
+  const [snapshot, setSnapshot] = useState<EditorRow[] | null>(null);
+  if (playlist && !snapshot && members && !membersFetching) {
+    setSnapshot(rowsFor(members));
+  }
+  const membersReady = !playlist || snapshot !== null;
+  const initialRows = snapshot ?? [];
   const [draft, setDraft] = useState<EditorRow[] | null>(null);
   const [form] = Form.useForm<PlaylistFormValues>();
 
