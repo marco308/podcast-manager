@@ -80,6 +80,7 @@ class TestAddPodcastsDedupe:
         try:
             async with maker() as db:
                 db.add(_user())
+                await db.flush()
                 db.add(Playlist(user_id=1, name="Playlist"))
                 db.add(Podcast(spotify_id="show1", name="Show", total_episodes=0, unplayed_episodes=0))
                 await db.commit()
@@ -192,6 +193,7 @@ class TestAssignmentOverrides:
         try:
             async with maker() as db:
                 db.add(_user())
+                await db.flush()
                 db.add(Playlist(user_id=1, name="Morning", default_episode_limit=1, default_pick_from="newest"))
                 db.add(
                     Podcast(spotify_id="story", name="Story", is_sequential=True, total_episodes=0, unplayed_episodes=0)
@@ -244,6 +246,7 @@ class TestAssignmentOverrides:
         try:
             async with maker() as db:
                 db.add(_user())
+                await db.flush()
                 db.add(Playlist(user_id=1, name="Morning"))
                 await db.commit()
                 with pytest.raises(HTTPException) as exc:

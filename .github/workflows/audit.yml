@@ -1,0 +1,41 @@
+name: Dependency audit
+
+# Known vulnerabilities in the locked dependencies (issue #443). Separate from
+# CI on purpose: the Dependabot merge there waits for every check it needs, and
+# an advisory published overnight must not block the update that fixes it.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # Weekly, so a new advisory shows up without waiting for a change.
+  schedule:
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          # Keep in step with the uv image in backend/Dockerfile.
+          version: "0.14.0"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - name: Python packages
+        working-directory: backend
+        run: |
+          uv sync --locked --extra dev
+          uv export --frozen --no-emit-project -o "$RUNNER_TEMP/requirements.txt" > /dev/null
+          .venv/bin/pip-audit --disable-pip --require-hashes -r "$RUNNER_TEMP/requirements.txt"
+      # --package-lock-only: nothing is installed, so no package scripts run.
+      - name: npm packages
+        if: always()
+        working-directory: frontend
+        run: npm audit --package-lock-only --audit-level=moderate

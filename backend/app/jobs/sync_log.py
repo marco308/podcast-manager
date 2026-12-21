@@ -12,10 +12,10 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 
 from app import metrics
 from app.database import async_session_maker
@@ -29,6 +29,10 @@ logger = logging.getLogger(__name__)
 # classify_failure produces so the history can tell "the job broke" apart
 # from "the process went away underneath the job".
 INTERRUPTED_FAILURE_CODE = "interrupted"
+
+# How long run history is kept. The cleanup job alone writes 48 rows a day, so
+# without a limit the table only ever grows (issue #438).
+SYNC_LOG_RETENTION = timedelta(days=90)
 
 
 @dataclass
@@ -275,3 +279,24 @@ def _find_http_status_error(exc: BaseException) -> httpx.HTTPStatusError | None:
         seen.add(id(current))
         current = current.__cause__ or current.__context__
     return None
+
+
+async def prune_sync_logs() -> None:
+    """Delete runs older than :data:`SYNC_LOG_RETENTION`.
+
+    Each job type's newest row stays whatever its age, because "last run" is
+    read from it. Never raises: this is housekeeping.
+    """
+    try:
+        async with async_session_maker() as db:
+            newest = select(func.max(SyncLog.id)).group_by(SyncLog.job_type)
+            result = await db.execute(
+                delete(SyncLog).where(
+                    SyncLog.started_at < datetime.now(UTC) - SYNC_LOG_RETENTION, SyncLog.id.not_in(newest)
+                )
+            )
+            await db.commit()
+            if result.rowcount:
+                logger.info(f"Deleted {result.rowcount} old run history rows")
+    except Exception as e:
+        logger.error(f"Pruning run history failed: {e}")

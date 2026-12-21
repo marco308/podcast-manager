@@ -210,6 +210,7 @@ class TestUpdateAllPlaylists:
             async with maker() as db:
                 user = _user()
                 db.add(user)
+                await db.flush()
                 db.add(Playlist(user_id=1, name="On", is_enabled=True))
                 db.add(Playlist(user_id=1, name="Off", is_enabled=False))
                 await db.commit()
@@ -238,6 +239,7 @@ class TestManualRunRefusesDisabled:
         try:
             async with maker() as db:
                 db.add(_user())
+                await db.flush()
                 db.add(Playlist(user_id=1, name="Off", is_enabled=False, spotify_playlist_id="sp1"))
                 await db.commit()
 
@@ -265,6 +267,7 @@ class TestManualRunRefusesDisabled:
         try:
             async with maker() as db:
                 db.add(_user())
+                await db.flush()
                 db.add(Playlist(user_id=1, name="On", is_enabled=True, spotify_playlist_id="sp1"))
                 await db.commit()
 
@@ -306,6 +309,7 @@ class TestManualRunRechecksUnderTheLock:
         try:
             async with maker() as db:
                 db.add(_user())
+                await db.flush()
                 db.add(Playlist(user_id=1, name="On", is_enabled=True, spotify_playlist_id="sp1"))
                 await db.commit()
 
@@ -328,6 +332,7 @@ class TestCleanupRechecksUnderTheLock:
         try:
             async with maker() as db:
                 db.add(_user())
+                await db.flush()
                 db.add(Playlist(user_id=1, name="On", is_enabled=True, spotify_playlist_id="sp1"))
                 db.add(Playlist(user_id=1, name="Off", is_enabled=False))
                 await db.commit()

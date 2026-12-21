@@ -176,3 +176,53 @@ def test_020_hashes_existing_session_ids_in_place(tmp_path: Path) -> None:
     _assert_ok(_run_alembic(db, "downgrade", "019_podcast_unplayed_counted_at"))
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone() == (0,)
+
+
+def test_023_drops_orphans_and_keeps_everything_else(tmp_path: Path) -> None:
+    """Rows whose parent is gone can't be updated once the app enforces
+    foreign keys, so they go; the reachable ones must all survive (#444)."""
+    db = tmp_path / "orphans.db"
+    _assert_ok(_run_alembic(db, "upgrade", "022_run_history"))
+
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "INSERT INTO users (id, spotify_id, access_token, refresh_token, token_expires_at) "
+            "VALUES (1, 'me', 'a', 'r', '2099-01-01 00:00:00')"
+        )
+        conn.executemany(
+            "INSERT INTO playlists (id, user_id, name, is_enabled) VALUES (?, ?, 'P', 1)", [(1, 1), (2, 99)]
+        )
+        conn.execute("INSERT INTO podcasts (id, spotify_id, name) VALUES (1, 's1', 'Show')")
+        conn.executemany(
+            "INSERT INTO playlist_podcasts (playlist_id, podcast_id) VALUES (?, ?)", [(1, 1), (2, 1), (1, 77)]
+        )
+        conn.commit()
+
+    _assert_ok(_run_alembic(db, "upgrade", "head"))
+
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT id FROM playlists").fetchall() == [(1,)]
+        assert conn.execute("SELECT playlist_id, podcast_id FROM playlist_podcasts").fetchall() == [(1, 1)]
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_migrating_a_table_does_not_cascade(tmp_path: Path) -> None:
+    """Batch mode drops and recreates a table. With foreign keys on, that would
+    empty playlist_podcasts along with it."""
+    db = tmp_path / "cascade.db"
+    _assert_ok(_run_alembic(db, "upgrade", "head"))
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "INSERT INTO users (id, spotify_id, access_token, refresh_token, token_expires_at) "
+            "VALUES (1, 'me', 'a', 'r', '2099-01-01 00:00:00')"
+        )
+        conn.execute("INSERT INTO playlists (id, user_id, name, is_enabled) VALUES (1, 1, 'P', 1)")
+        conn.execute("INSERT INTO podcasts (id, spotify_id, name) VALUES (1, 's1', 'Show')")
+        conn.execute("INSERT INTO playlist_podcasts (playlist_id, podcast_id) VALUES (1, 1)")
+        conn.commit()
+
+    # 022 and 021 both rebuild ``playlists`` on the way down.
+    _assert_ok(_run_alembic(db, "downgrade", "020_hash_session_ids"))
+
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT playlist_id, podcast_id FROM playlist_podcasts").fetchall() == [(1, 1)]

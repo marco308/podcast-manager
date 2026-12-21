@@ -180,6 +180,7 @@ class TestSyncEndpoint:
         try:
             async with maker() as db:
                 db.add(_user())
+                await db.flush()
                 db.add(_podcast("still-here"))
                 await db.commit()
 
@@ -316,6 +317,7 @@ class TestLibrarySyncJob:
         try:
             async with maker() as db:
                 db.add(_user())
+                await db.flush()
                 db.add_all([_podcast("kept"), _podcast("gone")])
                 await db.commit()
 
@@ -348,6 +350,7 @@ class TestLibrarySyncJob:
         try:
             async with maker() as db:
                 db.add(_user())
+                await db.flush()
                 db.add(_podcast("kept"))
                 await db.commit()
 

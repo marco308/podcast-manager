@@ -30,10 +30,19 @@ engine = create_async_engine(
 
 @event.listens_for(engine.sync_engine, "connect")
 def set_sqlite_pragma(dbapi_connection, connection_record):
-    """Enable WAL mode and busy timeout to prevent 'database is locked' errors."""
+    """Per-connection SQLite settings.
+
+    WAL and the busy timeout prevent "database is locked" errors. Foreign keys
+    are off in SQLite unless each connection asks, which left the models'
+    ``ondelete="CASCADE"`` rules doing nothing (issue #444). Alembic opens its
+    own engine without this hook, and has to: its batch mode rebuilds a table
+    by dropping it, which with foreign keys on would delete the rows of every
+    table that cascades from it.
+    """
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA journal_mode=WAL")
     cursor.execute("PRAGMA busy_timeout=30000")
+    cursor.execute("PRAGMA foreign_keys=ON")
     cursor.close()
 
 

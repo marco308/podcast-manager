@@ -1,3 +1,6 @@
+# Only the uv binary is used from this one.
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
+
 # Pinned by digest as well as tag, so a rebuild can't pick up a re-pushed tag
 # unannounced. Dependabot's docker ecosystem bumps tag and digest together.
 FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
@@ -9,10 +12,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Python dependencies (declared in pyproject.toml; VERSION feeds its
-# version). Copied alone first so a code change doesn't bust this layer.
-COPY pyproject.toml VERSION ./
-RUN pip install --no-cache-dir . && rm -rf build ./*.egg-info
+# Install the locked Python dependencies: --frozen takes uv.lock as it is, and
+# uv checks every download against the hashes in it. Copied alone first so a
+# code change doesn't bust this layer. The environment lives outside /app.
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1
+COPY pyproject.toml uv.lock VERSION ./
+RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv uv sync --frozen --no-cache
+ENV PATH="/opt/venv/bin:$PATH"
 
 # Copy application code
 COPY . .

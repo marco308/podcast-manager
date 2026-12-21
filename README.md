@@ -170,8 +170,8 @@ METRICS_TOKEN=            # bearer token for GET /metrics (Prometheus); unset, /
 # Backend (needs local HTTPS certs for Spotify OAuth)
 cd backend
 mkdir -p certs && (cd certs && mkcert -install && mkcert localhost 127.0.0.1 ::1)
-python3 -m venv venv && source venv/bin/activate
-pip install ".[dev]"
+uv sync --extra dev   # installs into .venv; get uv from https://docs.astral.sh/uv/
+source .venv/bin/activate
 alembic upgrade head     # Alembic owns the schema; the app never creates tables
 uvicorn app.main:app --reload \
   --ssl-keyfile=./certs/localhost+2-key.pem \

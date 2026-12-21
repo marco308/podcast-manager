@@ -3,7 +3,7 @@
 
 BACKEND := backend
 FRONTEND := frontend
-VENV := $(BACKEND)/venv/bin
+VENV := $(BACKEND)/.venv/bin
 REGISTRY ?= ghcr.io/marco308
 
 .PHONY: help run migrate test lint format frontend-dev frontend-check ios-test deploy
@@ -12,20 +12,20 @@ help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-15s %s\n", $$1, $$2}'
 
 run: migrate ## Backend on https://127.0.0.1:8000 with reload (needs backend/certs, see CLAUDE.md)
-	cd $(BACKEND) && venv/bin/uvicorn app.main:app --reload \
+	cd $(BACKEND) && .venv/bin/uvicorn app.main:app --reload \
 		--ssl-keyfile=./certs/localhost+2-key.pem --ssl-certfile=./certs/localhost+2.pem
 
 migrate: ## Apply Alembic migrations to the local database
-	cd $(BACKEND) && venv/bin/alembic upgrade head
+	cd $(BACKEND) && .venv/bin/alembic upgrade head
 
 test: ## Backend test suite
-	cd $(BACKEND) && venv/bin/pytest tests
+	cd $(BACKEND) && .venv/bin/pytest tests
 
 lint: ## Ruff lint and format check, as CI runs them
-	cd $(BACKEND) && venv/bin/ruff check app scripts tests && venv/bin/ruff format --check app scripts tests
+	cd $(BACKEND) && .venv/bin/ruff check app scripts tests && .venv/bin/ruff format --check app scripts tests
 
 format: ## Apply ruff fixes and formatting
-	cd $(BACKEND) && venv/bin/ruff check --fix app scripts tests && venv/bin/ruff format app scripts tests
+	cd $(BACKEND) && .venv/bin/ruff check --fix app scripts tests && .venv/bin/ruff format app scripts tests
 
 frontend-dev: ## Vite dev server
 	cd $(FRONTEND) && npm run dev

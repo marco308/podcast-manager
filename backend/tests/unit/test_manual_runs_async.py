@@ -69,6 +69,7 @@ async def maker():
                 token_expires_at=datetime.now(UTC),
             )
         )
+        await session.flush()
         session.add(Playlist(user_id=1, name="Commute", spotify_playlist_id="sp1"))
         session.add(Playlist(user_id=1, name="Off", spotify_playlist_id="sp2", is_enabled=False))
         session.add(

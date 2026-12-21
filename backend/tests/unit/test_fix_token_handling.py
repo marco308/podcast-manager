@@ -267,6 +267,7 @@ async def _seed(maker, *extra):
                 token_expires_at=datetime.now(UTC) + timedelta(hours=1),
             )
         )
+        await db.flush()
         db.add_all(extra)
         await db.commit()
 

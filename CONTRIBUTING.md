@@ -9,8 +9,8 @@ See the [README](README.md#local-development) for full local setup (Spotify app 
 ```bash
 # Backend
 cd backend
-python3 -m venv venv && source venv/bin/activate
-pip install ".[dev]"
+uv sync --extra dev   # installs into .venv; get uv from https://docs.astral.sh/uv/
+source .venv/bin/activate
 alembic upgrade head
 
 # Frontend

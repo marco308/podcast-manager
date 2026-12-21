@@ -20,6 +20,16 @@ os.environ.setdefault("ENCRYPTION_KEY", _DUMMY_FERNET_KEY)
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite://")
 
 import pytest  # noqa: E402
+from sqlalchemy import event  # noqa: E402
+from sqlalchemy.engine import Engine  # noqa: E402
+
+
+@event.listens_for(Engine, "connect")
+def _enforce_foreign_keys(dbapi_connection, _connection_record):
+    """Tests build their own engines; give them the app's foreign key rules."""
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
 
 
 @pytest.fixture(autouse=True)

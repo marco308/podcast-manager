@@ -3,7 +3,7 @@
 from datetime import datetime
 from enum import Enum as PyEnum
 
-from sqlalchemy import JSON, Enum, Integer, String, Text
+from sqlalchemy import JSON, Enum, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -28,6 +28,8 @@ class SyncLog(Base):
     """SyncLog model for debugging and monitoring background jobs."""
 
     __tablename__ = "sync_logs"
+    # "Last run of this job" and the run history (issue #438).
+    __table_args__ = (Index("ix_sync_logs_job_type_started_at", "job_type", "started_at"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     job_type: Mapped[str] = mapped_column(String(50), nullable=False)
