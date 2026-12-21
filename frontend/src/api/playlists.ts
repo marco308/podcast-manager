@@ -15,9 +15,16 @@ import type {
   SpotifyPlaylistOptionListResponse,
 } from '../types';
 
+// SyncLog failure_codes that only a fresh Spotify sign-in fixes: the stored
+// tokens can't be read, or Spotify has ended the sign-in.
+const SIGN_IN_AGAIN_CODES = ['credentials_unreadable', 'signin_expired'];
+
+export function needsSignIn(failureCode: string | null): boolean {
+  return failureCode !== null && SIGN_IN_AGAIN_CODES.includes(failureCode);
+}
+
 // A manual run that finished without updating anything. failureCode is the
-// run's SyncLog failure_code: "credentials_unreadable" means the user has to
-// sign in again.
+// run's SyncLog failure_code (see needsSignIn).
 export class RunFailedError extends Error {
   failureCode: string | null;
 
@@ -116,7 +123,7 @@ export const playlistsApi = {
   async runAll(): Promise<PlaylistRunAllResult> {
     const outcome = await startRun<PlaylistRunAllResult>('/playlists/run-all');
     if (!isJobRun(outcome)) return outcome;
-    if (!outcome.results || outcome.failure_code === 'credentials_unreadable') {
+    if (!outcome.results || needsSignIn(outcome.failure_code)) {
       throw runFailed(outcome);
     }
     return { message: outcome.message ?? '', results: outcome.results };

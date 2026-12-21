@@ -14,6 +14,7 @@ import httpx
 
 from app import metrics
 from app.config import get_settings
+from app.services.credentials import SpotifySignInExpiredError
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,21 @@ class CleanupBudgetExceeded(Exception):
     sleep for minutes; the scheduler catches this and finalises the run
     with a clear SyncLog entry (issue #89).
     """
+
+
+def _is_invalid_grant(response: httpx.Response) -> bool:
+    """Whether the token endpoint said the refresh token is no longer valid.
+
+    Its other 400s (``invalid_client``, ``invalid_request``) are a fault in
+    this server's configuration, which signing in again would not fix.
+    """
+    if response.status_code != 400:
+        return False
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    return isinstance(body, dict) and body.get("error") == "invalid_grant"
 
 
 class SpotifyService:
@@ -350,6 +366,12 @@ class SpotifyService:
 
         Returns:
             Dictionary containing new access_token and expires_at.
+
+        Raises:
+            SpotifySignInExpiredError: Spotify no longer accepts the refresh
+                token, so only a fresh sign-in helps. Any other failure (a
+                429, a 5xx, a network error) says nothing about the token and
+                raises the usual ``httpx`` error.
         """
         async with self._get_client_contextmanager() as client:
             response = await client.post(
@@ -363,6 +385,8 @@ class SpotifyService:
                     self._settings.SPOTIFY_CLIENT_SECRET,
                 ),
             )
+            if _is_invalid_grant(response):
+                raise SpotifySignInExpiredError("Spotify rejected the stored refresh token (invalid_grant)")
             response.raise_for_status()
             data = response.json()
 

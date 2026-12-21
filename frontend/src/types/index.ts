@@ -303,8 +303,8 @@ export interface JobRun {
   job_type: string;
   status: 'running' | 'success' | 'failed';
   details: string | null;
-  // Why a run failed: interrupted, credentials_unreadable, rate_limit,
-  // token_expired, playlist_write_failed, partial, unknown, ...
+  // Why a run failed: interrupted, credentials_unreadable, signin_expired,
+  // rate_limit, token_expired, playlist_write_failed, partial, unknown, ...
   failure_code: string | null;
   started_at: string | null;
   completed_at: string | null;

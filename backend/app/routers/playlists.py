@@ -867,6 +867,9 @@ async def run_playlist_update(
         raise HTTPException(status_code=409, detail=DISABLED_PLAYLIST_DETAIL)
 
     user = await _get_user(db, session.user_id)
+    # Read before the run: a failed build rolls the session back, which expires
+    # every loaded row, the login session included.
+    user_id = user.id
 
     if _wants_async(request):
         stack = AsyncExitStack()
@@ -880,7 +883,6 @@ async def run_playlist_update(
         except BaseException:
             await stack.aclose()
             raise
-        user_id = user.id
 
         async def work(run: SyncLogRun) -> None:
             await manual_run.run_one_playlist(run, user_id, playlist_id)
@@ -915,8 +917,8 @@ async def run_playlist_update(
     # response is sent (see get_db). No-op on the failure path.
     await db.commit()
 
-    if manual_run.credentials_unreadable([result]):
-        raise await sign_out_for_reauth(db, session.user_id)
+    if error := manual_run.reauth_error([result]):
+        raise await sign_out_for_reauth(db, user_id, error)
 
     if not result.success and not result.partial:
         # Log the detail; don't hand raw exception text to the client (issue #161).
@@ -953,11 +955,13 @@ async def run_all_playlist_updates(
     :func:`run_playlist_update`.
     """
     user = await _get_user(db, session.user_id)
+    # Read before the run: a failed build rolls the session back, which expires
+    # every loaded row, the login session included.
+    user_id = user.id
 
     if _wants_async(request):
         stack = AsyncExitStack()
         await stack.enter_async_context(_playlist_write_lock())
-        user_id = user.id
 
         async def work(run: SyncLogRun) -> None:
             await manual_run.run_all_playlists(run, user_id)
@@ -981,10 +985,10 @@ async def run_all_playlist_updates(
     # response is sent (see get_db).
     await db.commit()
 
-    # Unreadable credentials fail every playlist the same way, and only a
-    # fresh sign-in fixes them (issue #308).
-    if manual_run.credentials_unreadable(results):
-        raise await sign_out_for_reauth(db, session.user_id)
+    # An unusable sign-in fails every playlist the same way, and only a
+    # fresh one fixes it (issues #308 and #432).
+    if error := manual_run.reauth_error(results):
+        raise await sign_out_for_reauth(db, user_id, error)
 
     # Log the detail; don't hand raw exception text to the client (issue #161).
     # Partial results keep their message — it names the podcasts we couldn't

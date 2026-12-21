@@ -15,7 +15,7 @@ from app.models.playlist import Playlist, PlaylistKind
 from app.models.settings import AppSetting
 from app.models.sync_log import SyncLog, SyncStatus
 from app.models.user import User
-from app.services.encryption import is_unreadable_credentials
+from app.services.credentials import find_reauth_error
 from app.services.spotify import CleanupBudgetExceeded, SpotifyService
 from app.services.token_manager import TokenManager
 
@@ -243,10 +243,10 @@ async def remove_played_episodes_from_playlists() -> None:
                         logger.warning(f"User {user_id} not found, skipping")
                         continue
                     except Exception as e:
-                        # TokenDecryptionError / network failures must not escape
+                        # An unusable sign-in / network failures must not escape
                         # past the SyncLog finalisation below (issue #174).
-                        if is_unreadable_credentials(e):
-                            logger.error(f"Cleanup skipped user {user_id}: stored credentials are unreadable")
+                        if reauth_error := find_reauth_error(e):
+                            logger.error(f"Cleanup skipped user {user_id}: {reauth_error}")
                         else:
                             logger.error(f"Failed to get token for user {user_id}: {e}")
                         errors.append(f"User {user_id}: {str(e)}")

@@ -68,8 +68,8 @@ class JobRun(BaseModel):
     ``job_type`` is ``playlist_update``, ``library_sync``, ``cleanup`` or
     ``manual_playlist_update``. ``status`` is ``running``, ``success`` or
     ``failed``; ``failure_code`` says why a run failed (``interrupted`` for
-    one the process died under, ``credentials_unreadable`` when the user
-    has to sign in again). ``message`` and ``results`` are only set on a
+    one the process died under, ``credentials_unreadable`` or
+    ``signin_expired`` when the user has to sign in again). ``message`` and ``results`` are only set on a
     finished manual run: the message and per-playlist outcomes the
     synchronous run endpoints return.
     """

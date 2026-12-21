@@ -5,11 +5,12 @@ import logging
 from cryptography.fernet import Fernet, InvalidToken
 
 from app.config import get_settings
+from app.services.credentials import SpotifyReauthError
 
 logger = logging.getLogger(__name__)
 
 
-class TokenDecryptionError(Exception):
+class TokenDecryptionError(SpotifyReauthError):
     """Raised when an at-rest token cannot be decrypted.
 
     Typically means the ENCRYPTION_KEY has been rotated or the stored
@@ -17,21 +18,8 @@ class TokenDecryptionError(Exception):
     Spotify tokens are unrecoverable" and force reauthentication.
     """
 
-
-def is_unreadable_credentials(exc: BaseException) -> bool:
-    """Whether ``exc`` is, or was caused by, a :class:`TokenDecryptionError`.
-
-    Walks the ``__cause__`` / ``__context__`` chain, because callers wrap the
-    error on the way out (``EpisodeFetchError`` raises ``from`` it).
-    """
-    seen: set[int] = set()
-    current: BaseException | None = exc
-    while current is not None and id(current) not in seen:
-        if isinstance(current, TokenDecryptionError):
-            return True
-        seen.add(id(current))
-        current = current.__cause__ or current.__context__
-    return False
+    failure_code = "credentials_unreadable"
+    user_message = "Stored credentials could not be read. Please sign in again."
 
 
 class EncryptionService:

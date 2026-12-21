@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { App } from 'antd';
-import { getErrorMessage, RunFailedError } from '../api';
+import { getErrorMessage, needsSignIn, RunFailedError } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { syncResultSummary } from '../utils/syncSummary';
 import { useSyncPodcasts } from './usePodcasts';
@@ -31,8 +31,8 @@ export function useSyncPodcastsWithFeedback() {
   return { sync, isPending: syncPodcasts.isPending };
 }
 
-// Reports a failed run. Stored Spotify credentials that can't be read only
-// come right with a fresh sign-in, so that case signs out to the login page
+// Reports a failed run. A stored Spotify sign-in that is unreadable or expired
+// only comes right with a fresh one, so that case signs out to the login page
 // (an async run can't sign the session out itself: its request has already
 // answered).
 function useReportRunError() {
@@ -41,7 +41,7 @@ function useReportRunError() {
 
   return (err: unknown) => {
     message.error(getErrorMessage(err));
-    if (err instanceof RunFailedError && err.failureCode === 'credentials_unreadable') {
+    if (err instanceof RunFailedError && needsSignIn(err.failureCode)) {
       void logout();
     }
   };

@@ -4,8 +4,9 @@ Every route that calls Spotify gets its client from :func:`spotify_client`,
 so they all share the same token handling: a token fresh from
 :class:`TokenManager` (refreshed just in time, under the per-user lock), the
 manager itself for 401 recovery (``on_unauthorized=token_manager.force_refresh``),
-and one answer when the stored credentials can't be read, whether that shows up
-on the first token read or inside a 401 retry.
+and one answer when the stored sign-in is unusable (it can't be read, or Spotify
+no longer accepts it), whether that shows up on the first token read or inside a
+401 retry.
 """
 
 import logging
@@ -18,13 +19,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.session import Session
 from app.routers.auth import clear_session_cookies
-from app.services.encryption import TokenDecryptionError
+from app.services.credentials import SpotifyReauthError
 from app.services.spotify import REQUEST_MAX_RETRY_AFTER_SECONDS, SpotifyService
 from app.services.token_manager import TokenManager
 
 logger = logging.getLogger(__name__)
-
-REAUTH_DETAIL = "Stored credentials could not be read. Please sign in again."
 
 
 class ReauthRequired(HTTPException):
@@ -34,7 +33,7 @@ class ReauthRequired(HTTPException):
     clears the session and CSRF cookies on the way out.
     """
 
-    def __init__(self, detail: str = REAUTH_DETAIL) -> None:
+    def __init__(self, detail: str) -> None:
         super().__init__(status_code=401, detail=detail)
 
 
@@ -45,13 +44,13 @@ async def reauth_required_handler(request: Request, exc: ReauthRequired) -> Resp
     return response
 
 
-async def sign_out_for_reauth(db: AsyncSession, user_id: int) -> ReauthRequired:
-    """Delete every session of a user whose stored credentials are unreadable.
+async def sign_out_for_reauth(db: AsyncSession, user_id: int, error: SpotifyReauthError) -> ReauthRequired:
+    """Delete every session of a user whose stored Spotify sign-in is unusable.
 
     If the stored Spotify tokens can't be decrypted (key rotation,
-    corruption), the only way forward is a fresh Spotify login. A 401 alone
-    isn't enough: the session would stay valid, so the web client's redirect
-    to ``/login`` would see ``/auth/status`` report "authenticated" and bounce
+    corruption) or Spotify no longer accepts them (issue #432), the only way
+    forward is a fresh Spotify login. A 401 alone isn't enough: the session
+    would stay valid, so the web client's redirect to ``/login`` would see ``/auth/status`` report "authenticated" and bounce
     straight back. So the user's sessions are deleted — every one of them,
     since none can reach Spotify any more — and the caller raises the
     returned :class:`ReauthRequired`, whose handler clears the cookies,
@@ -59,21 +58,22 @@ async def sign_out_for_reauth(db: AsyncSession, user_id: int) -> ReauthRequired:
     """
     # No user id in the message: the deployment has one user, and the id came
     # from the request's session, so it is kept out of the log (CodeQL).
-    logger.warning("Stored Spotify credentials could not be decrypted; signing out to force reauth")
+    logger.warning(f"Stored Spotify sign-in is unusable ({error.failure_code}); signing out to force reauth")
     # Drop anything the request had pending; it is failing anyway.
     await db.rollback()
     await db.execute(delete(Session).where(Session.user_id == user_id))
     await db.commit()
-    return ReauthRequired()
+    return ReauthRequired(error.user_message)
 
 
 class RequestTokenManager:
-    """A :class:`TokenManager` for request paths: unreadable credentials sign out.
+    """A :class:`TokenManager` for request paths: an unusable sign-in signs out.
 
     Either token can turn out unreadable: the access token on the first
     ``get_token``, or only the refresh token, which is first decrypted when a
     refresh runs — just in time, or inside a 401 retry through
-    ``force_refresh`` (issue #308). Both end in :func:`sign_out_for_reauth`.
+    ``force_refresh`` (issue #308). A refresh is also where Spotify rejects an
+    expired sign-in (issue #432). All end in :func:`sign_out_for_reauth`.
     """
 
     def __init__(self, db: AsyncSession, user_id: int) -> None:
@@ -84,14 +84,14 @@ class RequestTokenManager:
     async def get_token(self, *, min_remaining_seconds: int = 300) -> str:
         try:
             return await self._manager.get_token(min_remaining_seconds=min_remaining_seconds)
-        except TokenDecryptionError:
-            raise await sign_out_for_reauth(self._db, self._user_id) from None
+        except SpotifyReauthError as e:
+            raise await sign_out_for_reauth(self._db, self._user_id, e) from None
 
     async def force_refresh(self, rejected_token: str | None = None) -> str:
         try:
             return await self._manager.force_refresh(rejected_token)
-        except TokenDecryptionError:
-            raise await sign_out_for_reauth(self._db, self._user_id) from None
+        except SpotifyReauthError as e:
+            raise await sign_out_for_reauth(self._db, self._user_id, e) from None
 
 
 async def spotify_client(db: AsyncSession, user_id: int) -> tuple[SpotifyService, RequestTokenManager]:
@@ -106,7 +106,7 @@ async def spotify_client(db: AsyncSession, user_id: int) -> tuple[SpotifyService
     connection, and often a lock, while it sleeps.
 
     Raises:
-        ReauthRequired: the stored credentials could not be decrypted.
+        ReauthRequired: the stored sign-in can't be read, or has expired.
     """
     token_manager = RequestTokenManager(db, user_id)
     token = await token_manager.get_token()
