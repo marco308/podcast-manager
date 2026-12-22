@@ -38,7 +38,7 @@ struct Podcast: Identifiable, Hashable {
 /// from (`playlist`, `sequential` or `override`).
 struct AssignmentRule: Codable, Hashable {
     let episodeLimit: Int
-    let pickFrom: String
+    let pickFrom: PickFrom
     let episodeLimitSource: String
     let pickFromSource: String
 
@@ -62,7 +62,7 @@ struct AssignmentRule: Codable, Hashable {
 /// default, or the sequential hint for `pickFrom`).
 struct AssignmentOverride: Codable, Hashable {
     var episodeLimit: Int?
-    var pickFrom: String?
+    var pickFrom: PickFrom?
 
     /// Backend bound on `episode_limit` (`EPISODE_LIMIT_MAX`).
     static let episodeLimitMax = 500
@@ -134,4 +134,23 @@ struct SyncResponse: Codable {
     /// Both absent on older backends.
     let missing: Int?
     let removed: Int?
+    /// Spotify returned an incomplete library, so nothing was marked or
+    /// removed this time. Absent on older backends.
+    var reconcileSkipped: Bool? = nil
+
+    /// What the user is told, with the same warning as the web app when the
+    /// counts don't mean what they usually do (issue #440).
+    var summary: String {
+        var text = "Synced \(synced) podcasts (\(new) new)"
+        if let removed, removed > 0 {
+            text += ", removed \(removed) unsubscribed"
+        }
+        if let missing, missing > 0 {
+            text += ", \(missing) no longer subscribed"
+        }
+        if reconcileSkipped == true {
+            text += ". Spotify returned an incomplete library, so subscriptions were not checked this time."
+        }
+        return text
+    }
 }

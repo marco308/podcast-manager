@@ -11,6 +11,9 @@ struct PlaylistDetailScreen: View {
 
     @State private var podcasts: [Podcast] = []
     @State private var isLoading = true
+    /// Once true, a failed reload keeps what is on screen and says so in the
+    /// toast instead of replacing it with the error view (issue #440).
+    @State private var hasLoaded = false
     @State private var error: String?
     @State private var showingAddSheet = false
     @State private var statusMessage: String?
@@ -44,6 +47,7 @@ struct PlaylistDetailScreen: View {
                 } label: {
                     Image(systemName: "plus")
                 }
+                .accessibilityLabel("Add podcasts")
             }
         }
         .sheet(isPresented: $showingAddSheet) {
@@ -74,27 +78,7 @@ struct PlaylistDetailScreen: View {
         .refreshable {
             await loadPodcasts()
         }
-        .overlay(alignment: .bottom) {
-            if let statusMessage {
-                Text(statusMessage)
-                    .font(.footnote.bold())
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(.ultraThinMaterial)
-                    .clipShape(Capsule())
-                    .padding(.bottom, 8)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .task(id: statusMessage) {
-                        // Keyed on the message so a replacement toast
-                        // restarts the timer instead of inheriting the
-                        // dying one (issue #181).
-                        try? await Task.sleep(for: .seconds(3))
-                        if !Task.isCancelled {
-                            withAnimation { self.statusMessage = nil }
-                        }
-                    }
-            }
-        }
+        .statusToast($statusMessage)
     }
 
     private var contentView: some View {
@@ -185,7 +169,7 @@ struct PlaylistDetailScreen: View {
             if podcasts.count > 1 {
                 Text(
                     editHint + " "
-                        + (playlist.arrangement == "by_position"
+                        + (playlist.arrangement == .byPosition
                             ? "Tap Edit and drag rows to set the order podcasts play in."
                             : "Row order is only used when the arrangement is \"Podcast order\".")
                 )
@@ -248,8 +232,14 @@ struct PlaylistDetailScreen: View {
             let response = try await APIClient.shared.fetchPlaylistPodcasts(playlistId: playlist.id)
             podcasts = response.items
             error = nil
+            hasLoaded = true
         } catch {
-            self.error = error.localizedDescription
+            guard !error.isCancellation else { return }
+            if hasLoaded {
+                withAnimation { statusMessage = "Couldn't refresh podcasts: \(error.localizedDescription)" }
+            } else {
+                self.error = error.localizedDescription
+            }
         }
         isLoading = false
     }
@@ -258,10 +248,10 @@ struct PlaylistDetailScreen: View {
     /// the whole order. On failure, reload: the server's order is the truth
     /// (a 400 usually means the playlist changed elsewhere meanwhile).
     private func movePodcasts(from source: IndexSet, to destination: Int) {
-        let before = podcasts.map(\.id)
+        let before = podcasts
         podcasts.move(fromOffsets: source, toOffset: destination)
         let order = podcasts.map(\.id)
-        guard order != before else { return }
+        guard order != before.map(\.id) else { return }
 
         isSavingOrder = true
         Task {
@@ -271,6 +261,10 @@ struct PlaylistDetailScreen: View {
             } catch {
                 withAnimation {
                     statusMessage = "Failed to reorder: \(error.localizedDescription)"
+                    // Put the rows back in case the reload fails too: it
+                    // keeps what is on screen, and this order wasn't saved.
+                    let current = Set(podcasts.map(\.id))
+                    podcasts = before.filter { current.contains($0.id) }
                 }
                 await loadPodcasts()
             }

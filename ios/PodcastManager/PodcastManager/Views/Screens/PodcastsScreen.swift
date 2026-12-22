@@ -3,9 +3,12 @@ import SwiftUI
 struct PodcastsScreen: View {
     @State private var podcasts: [Podcast] = []
     @State private var isLoading = true
+    /// Once true, a failed reload keeps what is on screen and says so in the
+    /// toast instead of replacing it with the error view (issue #440).
+    @State private var hasLoaded = false
     @State private var isSyncing = false
     @State private var error: String?
-    @State private var syncResult: String?
+    @State private var statusMessage: String?
     @State private var searchText = ""
 
     private var filteredPodcasts: [Podcast] {
@@ -42,6 +45,7 @@ struct PodcastsScreen: View {
                         }
                     }
                     .disabled(isSyncing)
+                    .accessibilityLabel(isSyncing ? "Syncing podcasts" : "Sync podcasts")
                 }
             }
             .task {
@@ -50,27 +54,7 @@ struct PodcastsScreen: View {
             .refreshable {
                 await loadPodcasts()
             }
-            .overlay(alignment: .bottom) {
-                if let syncResult {
-                    Text(syncResult)
-                        .font(.footnote.bold())
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .background(.ultraThinMaterial)
-                        .clipShape(Capsule())
-                        .padding(.bottom, 8)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                        .task(id: syncResult) {
-                            // Keyed on the message so a replacement toast
-                            // restarts the timer instead of inheriting the
-                            // dying one (issue #181).
-                            try? await Task.sleep(for: .seconds(3))
-                            if !Task.isCancelled {
-                                withAnimation { self.syncResult = nil }
-                            }
-                        }
-                }
-            }
+            .statusToast($statusMessage)
         }
     }
 
@@ -117,8 +101,14 @@ struct PodcastsScreen: View {
         do {
             podcasts = try await APIClient.shared.fetchAllPodcasts()
             error = nil
+            hasLoaded = true
         } catch {
-            self.error = error.localizedDescription
+            guard !error.isCancellation else { return }
+            if hasLoaded {
+                withAnimation { statusMessage = "Couldn't refresh podcasts: \(error.localizedDescription)" }
+            } else {
+                self.error = error.localizedDescription
+            }
         }
         isLoading = false
     }
@@ -128,25 +118,18 @@ struct PodcastsScreen: View {
         await NotificationService.shared.requestAuthorization()
         do {
             let response = try await APIClient.shared.syncPodcasts()
-            var message = "Synced \(response.synced) podcasts (\(response.new) new)"
-            if let removed = response.removed, removed > 0 {
-                message += ", removed \(removed) unsubscribed"
-            }
-            if let missing = response.missing, missing > 0 {
-                message += ", \(missing) no longer subscribed"
-            }
             withAnimation {
-                syncResult = message
+                statusMessage = response.summary
             }
             NotificationService.shared.sendIfBackgrounded(
                 title: "Podcast Sync Complete",
-                body: message,
+                body: response.summary,
                 identifier: "podcast-sync"
             )
             await loadPodcasts()
         } catch {
             withAnimation {
-                syncResult = "Sync failed: \(error.localizedDescription)"
+                statusMessage = "Sync failed: \(error.localizedDescription)"
             }
         }
         isSyncing = false

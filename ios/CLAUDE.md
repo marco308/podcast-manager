@@ -35,13 +35,27 @@ xcodegen generate
 
 **API scope (parity with the web app):**
 
-The app covers everything the web app does for playlists: creating, editing and deleting them (`PlaylistFormSheet`, including the Spotify-link picker from `GET /api/playlists/spotify-playlists`), adding/removing/reordering podcasts, each podcast's per-playlist rule (`AssignmentRuleSheet`) and running them. Plus browsing and syncing podcasts, toggling `is_sequential`, and viewing/changing the job schedule. The one backend endpoint it deliberately leaves out:
+The app covers everything the web app does for playlists: creating, editing and deleting them (`PlaylistFormSheet`, including the Spotify-link picker from `GET /api/playlists/spotify-playlists`), adding/removing/reordering podcasts, each podcast's per-playlist rule (`AssignmentRuleSheet`) and running them. Plus browsing and syncing podcasts, toggling `is_sequential`, and viewing/changing the job schedule. What it leaves out:
 
 | Backend endpoint not wrapped by `APIClient` | Why |
 |---|---|
 | `DELETE /api/podcasts/{podcast_id}` (unfollow) | Unfollowing is a Spotify-side action; do it in the Spotify app or the web UI |
+| `is_archived` on `PATCH /api/podcasts/{podcast_id}` and the archived list (podcast archiving) | Not built; archive and restore in the web UI |
+| `GET /api/jobs/runs` (Run History) | Not built; see it in the web UI's Settings. `GET /api/jobs/runs/{id}` is used, but only to wait for a run the app started |
 
 If one of these is ever wanted on iOS, it is a plain addition to `APIClient` (the backend needs no change) plus the corresponding screen. Update this table when that happens.
+
+**Running playlists (issue #439):**
+
+`runPlaylist` / `runAllPlaylists` send `Prefer: respond-async` and poll `GET /api/jobs/runs/{id}` every 2 seconds for up to 30 minutes, like the web client. A server that predates async runs answers 200 with the result, which is used as is. A run that ends with `failure_code` `credentials_unreadable` or `signin_expired` goes through the same handler as a 401, so the user lands on the login screen. A few failed polls in a row are tolerated; after that, or at the 30-minute cap, the app throws `APIError.runOutcomeUnknown`, because the run itself may still succeed. Cancelling the task or leaving the session stops the polling, not the run. Never poll without a session cookie: the Keychain is unreadable while the phone is locked, and the 401 would sign the user out. `syncPodcasts` has no async version, so that request gets a 5-minute timeout instead of the session's 30 seconds.
+
+**Requests:** every one carries `X-Client-Version: ios/<version> (<build>)` (issue #446), set in `makeRequest`.
+
+**Values a newer server may add (issue #445):** `kind`, `arrangement`, `dateDirection` and `pickFrom` are `OpenStringEnum`s. An unknown value decodes as `.unknown(raw)` and is encoded back unchanged. A picker over one of them needs a row for an unknown current value (`unknownOption` in `PlaylistFormSheet`), or it shows blank.
+
+**Errors on screens (issue #440):** the full-screen error view is only for a first load that failed. Once a screen has loaded, a failed reload keeps its content and says so in the toast (`.statusToast($message)`, shared by the list and detail screens). A failed action never replaces the screen: use the toast, or an alert in a sheet. Skip errors where `isCancellation` is true.
+
+**Sign-in callback:** `LoginCallback` turns `podcastmanager://auth/callback?code=…` or `?error=…` into a code, a quiet cancel or one of the app's own messages. Never show text from that URL: any app or web page can open it.
 
 **Demo mode (issue #264):**
 
@@ -58,6 +72,8 @@ If one of these is ever wanted on iOS, it is a plain addition to `APIClient` (th
 
 - Use `Color.accentColor` not `.accent` for foreground styles (`.accent` doesn't exist as a ShapeStyle)
 - XcodeGen auto-includes new `.swift` files in existing directories, but you must run `xcodegen generate` for the `.xcodeproj` to update
+- Tests that use the stubbed server, the Keychain or the server URL go in an extension of `StubbedServerTests`, which runs them one at a time; that state is shared by the whole process
+- Don't run the tests with `CODE_SIGNING_ALLOWED=NO`: an unsigned app can't use the Keychain
 - After building, wipe DerivedData if the simulator runs stale code: `rm -rf ~/Library/Developer/Xcode/DerivedData/PodcastManager-*`
 - App icon must have no alpha channel (App Store rejects it)
 - `ITSAppUsesNonExemptEncryption: false` is set to skip the export compliance prompt
