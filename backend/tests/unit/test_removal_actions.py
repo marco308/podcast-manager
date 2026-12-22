@@ -90,6 +90,7 @@ class TestArchivePodcast:
         try:
             async with maker() as db:
                 db.add(_user())
+                await db.flush()
                 db.add(Playlist(user_id=1, name="Playlist"))
                 db.add(Podcast(spotify_id="keep", name="Keep"))
                 db.add(Podcast(spotify_id="hide", name="Hide"))
@@ -126,6 +127,7 @@ class TestArchivePodcast:
         try:
             async with maker() as db:
                 db.add(_user())
+                await db.flush()
                 db.add(Playlist(user_id=1, name="Playlist"))
                 db.add(Podcast(spotify_id="hide", name="Hide", is_archived=True))
                 await db.commit()
@@ -145,6 +147,7 @@ class TestDeletePlaylist:
         try:
             async with maker() as db:
                 db.add(_user())
+                await db.flush()
                 db.add(Playlist(user_id=1, name="P", spotify_playlist_id="sp1"))
                 await db.commit()
 
@@ -161,6 +164,7 @@ class TestDeletePlaylist:
         try:
             async with maker() as db:
                 db.add(_user())
+                await db.flush()
                 db.add(Playlist(user_id=1, name="P", spotify_playlist_id="sp1"))
                 await db.commit()
 
@@ -179,6 +183,7 @@ class TestDeletePlaylist:
         try:
             async with maker() as db:
                 db.add(_user())
+                await db.flush()
                 db.add(Playlist(user_id=1, name="P", spotify_playlist_id="sp1"))
                 await db.commit()
 
@@ -196,6 +201,7 @@ class TestDeletePlaylist:
         try:
             async with maker() as db:
                 db.add(_user())
+                await db.flush()
                 db.add(Playlist(user_id=1, name="P", spotify_playlist_id="sp1"))
                 await db.commit()
 
@@ -210,6 +216,7 @@ class TestDeletePlaylist:
         try:
             async with maker() as db:
                 db.add(_user())
+                await db.flush()
                 db.add(Playlist(user_id=1, name="P"))
                 await db.commit()
 
@@ -227,6 +234,7 @@ class TestRenamePlaylist:
         try:
             async with maker() as db:
                 db.add(_user())
+                await db.flush()
                 db.add(Playlist(user_id=1, name="Old", spotify_playlist_id="sp1"))
                 await db.commit()
 
@@ -247,6 +255,7 @@ class TestRenamePlaylist:
         try:
             async with maker() as db:
                 db.add(_user())
+                await db.flush()
                 db.add(Playlist(user_id=1, name="Same", spotify_playlist_id="sp1"))
                 db.add(Playlist(user_id=1, name="Local"))
                 await db.commit()
@@ -266,6 +275,7 @@ class TestRenamePlaylist:
         try:
             async with maker() as db:
                 db.add(_user())
+                await db.flush()
                 db.add(Playlist(user_id=1, name="Old", spotify_playlist_id="sp1"))
                 await db.commit()
 
@@ -287,6 +297,7 @@ class TestRenamePlaylist:
         try:
             async with maker() as db:
                 db.add(_user())
+                await db.flush()
                 db.add(Playlist(user_id=1, name="Old", spotify_playlist_id="sp1"))
                 await db.commit()
 

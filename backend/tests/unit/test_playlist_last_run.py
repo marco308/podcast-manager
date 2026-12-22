@@ -41,6 +41,7 @@ async def db():
             token_expires_at=datetime.now(UTC),
         )
         session.add(user)
+        await session.flush()
         session.add(Playlist(user_id=1, name="Commute", spotify_playlist_id="sp1"))
         await session.commit()
         yield session

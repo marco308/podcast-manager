@@ -1,8 +1,8 @@
 """Issue #266 — in-app account deletion (App Store Guideline 5.1.1(v)).
 
-``DELETE /api/auth/me`` removes the user and everything stored for them. The
-declared ``ondelete="CASCADE"`` rules don't fire on SQLite without
-``PRAGMA foreign_keys``, so these tests check every table explicitly.
+``DELETE /api/auth/me`` removes the user and everything stored for them. Not
+every table hangs off the user, so the declared cascades aren't enough and
+these tests check every table explicitly.
 """
 
 import asyncio

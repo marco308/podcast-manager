@@ -42,14 +42,11 @@ dependencies = [
     # Configuration and validation
     "pydantic>=2.14.4,<3.0.0",
     "pydantic-settings>=2.16.3,<3.0.0",
-    "python-dotenv>=1.2.4,<2.0.0",
-
-    "python-multipart>=0.0.34,<1.0.0",
 ]
 
 [project.optional-dependencies]
 # Development and test dependencies (not installed in the Docker image):
-# pip install ".[dev]"
+# uv sync --extra dev
 dev = [
     # Lint / format (keep the minor pinned: the formatter's output must match CI)
     "ruff>=0.17.7,<0.18",
@@ -57,7 +54,15 @@ dev = [
     "pytest>=9.2.0,<10",
     "pytest-asyncio>=1.5.0,<2.0",
     "pytest-cov>=7.1.0,<8",
+    # Known vulnerabilities in the locked versions (the audit job in ci.yml)
+    "pip-audit>=2.9.0,<3",
 ]
+
+# uv.lock pins every package, transitive ones included, to a version and its
+# hashes; CI and the Docker image install exactly that (issue #443). After
+# changing a dependency above, run `uv lock`.
+[tool.uv]
+package = false
 
 [tool.setuptools]
 # The app runs from its source tree (/app in the image), not as an installed

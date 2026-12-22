@@ -4,12 +4,12 @@ updates:
   # lands as a handful of PRs rather than one per package. Majors stay
   # ungrouped (a group only matches the update-types it lists), so each one
   # gets its own PR and a human review — the auto-merge job in ci.yml skips them.
-  - package-ecosystem: "pip"
+  - package-ecosystem: "uv"
     directory: "/backend"
     schedule:
       interval: "weekly"
     groups:
-      pip-minor-patch:
+      python-minor-patch:
         update-types: ["minor", "patch"]
 
   - package-ecosystem: "npm"

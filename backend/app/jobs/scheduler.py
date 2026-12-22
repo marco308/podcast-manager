@@ -32,7 +32,7 @@ from app.jobs.schedule import (
 )
 from app.jobs.session_cleanup import cleanup_expired_sessions as _cleanup_expired_sessions
 from app.jobs.status import get_job_status, record_run
-from app.jobs.sync_log import fail_orphaned_sync_logs
+from app.jobs.sync_log import fail_orphaned_sync_logs, prune_sync_logs
 from app.models.user import User
 from app.services.token_manager import TokenManager
 
@@ -67,9 +67,10 @@ logger = logging.getLogger(__name__)
 
 
 async def cleanup_expired_sessions() -> None:
-    """Wrapper around session cleanup that records run time."""
+    """Hourly housekeeping: expired sessions and old run history. Records run time."""
     record_run("session_cleanup")
     await _cleanup_expired_sessions()
+    await prune_sync_logs()
 
 
 async def refresh_all_tokens() -> None:

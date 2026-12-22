@@ -4,9 +4,9 @@ App Store Guideline 5.1.1(v) requires an app that creates accounts to let
 people delete them from inside the app. Signing in with Spotify creates a
 ``User`` row (profile, encrypted tokens), so both clients offer this.
 
-Every table is deleted explicitly rather than through ``ondelete="CASCADE"``:
-SQLite only enforces foreign keys with ``PRAGMA foreign_keys=ON``, which
-``database.py`` doesn't set, so the declared cascades never fire.
+Every table is deleted explicitly. The ``ondelete="CASCADE"`` rules would catch
+the ones hanging off the user, but not the global tables, and being explicit
+keeps the counts for the response.
 
 Spotify itself is left alone. Playlists the app created stay in the user's
 Spotify library, and Spotify has no token-revocation endpoint; access is

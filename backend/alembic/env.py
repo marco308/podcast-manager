@@ -60,7 +60,11 @@ def do_run_migrations(connection: Connection) -> None:
 
 
 async def run_async_migrations() -> None:
-    """Run migrations in async mode."""
+    """Run migrations in async mode.
+
+    On an engine of its own, so foreign keys stay off here (SQLite's default);
+    see ``app.database.set_sqlite_pragma`` for why that matters.
+    """
     connectable = async_engine_from_config(
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",

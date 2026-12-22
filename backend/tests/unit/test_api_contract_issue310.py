@@ -107,6 +107,7 @@ async def maker():
                 token_expires_at=datetime.now(UTC),
             )
         )
+        await session.flush()
         session.add(Playlist(user_id=1, name="Playlist", spotify_playlist_id=LINKED_ID))
         for n in (1, 2):
             session.add(Podcast(spotify_id=f"show{n}", name=f"Show {n}", total_episodes=0))
