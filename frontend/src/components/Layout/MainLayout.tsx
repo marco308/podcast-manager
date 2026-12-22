@@ -1,8 +1,10 @@
+import { Suspense } from 'react';
 import { Layout, theme, Alert } from 'antd';
-import { Outlet, Navigate } from 'react-router';
+import { Outlet, Navigate, useLocation } from 'react-router';
 import { Header } from './Header';
 import { Sidebar } from './Sidebar';
 import { useAuth } from '../../hooks';
+import { ErrorBoundary } from '../common/ErrorBoundary';
 import { LoadingSpinner } from '../common/LoadingSpinner';
 
 const { Content } = Layout;
@@ -10,6 +12,7 @@ const { Content } = Layout;
 export function MainLayout() {
   const { isAuthenticated, isLoading, isError } = useAuth();
   const { token } = theme.useToken();
+  const { pathname } = useLocation();
 
   if (isLoading) {
     return <LoadingSpinner fullScreen tip="Loading..." />;
@@ -58,7 +61,11 @@ export function MainLayout() {
               borderRadius: 8,
             }}
           >
-            <Outlet />
+            <ErrorBoundary key={pathname}>
+              <Suspense fallback={<LoadingSpinner />}>
+                <Outlet />
+              </Suspense>
+            </ErrorBoundary>
           </Content>
         </Layout>
       </Layout>

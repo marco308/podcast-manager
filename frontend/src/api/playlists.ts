@@ -1,13 +1,13 @@
 import apiClient from './client';
 import { jobsApi } from './jobs';
 import type {
-  AssignmentOverrideUpdate,
   Playlist,
   PlaylistCreate,
   PlaylistUpdate,
   PlaylistListResponse,
   PlaylistPodcast,
   PlaylistPodcastListResponse,
+  PlaylistPodcastsReplace,
   JobRun,
   PlaylistRunResult,
   PlaylistRunAllResult,
@@ -37,7 +37,7 @@ export class RunFailedError extends Error {
 
 // Manual runs are started async (issue #242): the server answers 202 with a
 // run id at once and the result is polled, so a long rebuild isn't cut off
-// by the proxy's 30s timeout. A server that predates async runs ignores the
+// by a proxy's read timeout. A server that predates async runs ignores the
 // header and answers 200 with the result itself.
 const RESPOND_ASYNC = { Prefer: 'respond-async' };
 
@@ -142,28 +142,14 @@ export const playlistsApi = {
     await apiClient.post(`/playlists/${playlistId}/podcasts`, { podcast_ids: podcastIds });
   },
 
-  // Set or clear the per-assignment rule overrides for a podcast in a playlist.
-  // A field present and null clears that override; an absent field is left
-  // alone (JSON serialisation drops undefined but keeps null).
-  async updatePodcastOverride(
-    playlistId: number,
-    podcastId: number,
-    data: AssignmentOverrideUpdate
-  ): Promise<PlaylistPodcast> {
-    const response = await apiClient.patch<PlaylistPodcast>(
-      `/playlists/${playlistId}/podcasts/${podcastId}`,
-      data
-    );
-    return response.data;
-  },
-
   // Remove a podcast from a playlist
   async removePodcast(playlistId: number, podcastId: number): Promise<void> {
     await apiClient.delete(`/playlists/${playlistId}/podcasts/${podcastId}`);
   },
 
-  // Reorder podcasts in a playlist
-  async reorderPodcasts(playlistId: number, podcastIds: number[]): Promise<void> {
-    await apiClient.put(`/playlists/${playlistId}/podcasts/reorder`, { podcast_ids: podcastIds });
+  // Save the whole list at once: which podcasts, their order and their
+  // overrides. All or nothing.
+  async replacePodcasts(playlistId: number, data: PlaylistPodcastsReplace): Promise<void> {
+    await apiClient.put(`/playlists/${playlistId}/podcasts`, data);
   },
 };

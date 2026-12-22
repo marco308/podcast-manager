@@ -34,6 +34,7 @@ pytest tests
 # Frontend (from frontend/)
 npm run lint
 npm run format:check
+npm test
 npm run build
 ```
 

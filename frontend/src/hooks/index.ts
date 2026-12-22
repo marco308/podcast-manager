@@ -20,8 +20,7 @@ export {
   useRunAllPlaylists,
   useAddPodcastsToPlaylist,
   useRemovePodcastFromPlaylist,
-  useUpdatePlaylistPodcast,
-  useReorderPlaylistPodcasts,
+  useReplacePlaylistPodcasts,
   playlistKeys,
 } from './usePlaylists';
 export {

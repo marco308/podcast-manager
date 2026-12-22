@@ -1,6 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { playlistsApi } from '../api';
-import type { AssignmentOverrideUpdate, PlaylistCreate, PlaylistUpdate } from '../types';
+import type { PlaylistCreate, PlaylistPodcastsReplace, PlaylistUpdate } from '../types';
 import { podcastKeys } from './usePodcasts';
 import { jobKeys } from './useJobs';
 
@@ -166,35 +166,19 @@ export function useRemovePodcastFromPlaylist() {
   });
 }
 
-// Hook to set or clear the rule overrides on one playlist assignment
-export function useUpdatePlaylistPodcast() {
+// Hook to save a playlist's podcasts, order and overrides together
+export function useReplacePlaylistPodcasts() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({
-      playlistId,
-      podcastId,
-      data,
-    }: {
-      playlistId: number;
-      podcastId: number;
-      data: AssignmentOverrideUpdate;
-    }) => playlistsApi.updatePodcastOverride(playlistId, podcastId, data),
+    mutationFn: ({ playlistId, data }: { playlistId: number; data: PlaylistPodcastsReplace }) =>
+      playlistsApi.replacePodcasts(playlistId, data),
     onSuccess: (_, { playlistId }) => {
       queryClient.invalidateQueries({ queryKey: playlistKeys.podcasts(playlistId) });
-    },
-  });
-}
-
-// Hook to reorder podcasts in a playlist
-export function useReorderPlaylistPodcasts() {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: ({ playlistId, podcastIds }: { playlistId: number; podcastIds: number[] }) =>
-      playlistsApi.reorderPodcasts(playlistId, podcastIds),
-    onSuccess: (_, { playlistId }) => {
-      queryClient.invalidateQueries({ queryKey: playlistKeys.podcasts(playlistId) });
+      // podcast_count, on the list and the detail page.
+      queryClient.invalidateQueries({ queryKey: playlistKeys.lists() });
+      queryClient.invalidateQueries({ queryKey: playlistKeys.detail(playlistId) });
+      queryClient.invalidateQueries({ queryKey: podcastKeys.all });
     },
   });
 }

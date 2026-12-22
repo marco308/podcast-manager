@@ -23,14 +23,11 @@ import {
   PlusOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import relativeTime from 'dayjs/plugin/relativeTime';
 import { useAuth, useTheme, useJobs, useUpdateJobSchedule, useHealth } from '../hooks';
 import { getErrorMessage } from '../api';
-import { RunHistoryCard } from '../components';
+import { LoadError, RunHistoryCard } from '../components';
 import type { ThemePreference } from '../context';
 import type { Job, JobSchedule } from '../types';
-
-dayjs.extend(relativeTime);
 
 const { Title, Text, Paragraph } = Typography;
 
@@ -88,7 +85,13 @@ export function Settings() {
   const { message, modal } = App.useApp();
   const { user, logout, deleteAccount } = useAuth();
   const { themePreference, setThemePreference } = useTheme();
-  const { data: jobsData, isLoading: jobsLoading } = useJobs();
+  const {
+    data: jobsData,
+    isLoading: jobsLoading,
+    isFetching: jobsFetching,
+    error: jobsError,
+    refetch: refetchJobs,
+  } = useJobs();
   const { data: health } = useHealth();
   const updateSchedule = useUpdateJobSchedule();
   // Unsaved edits to the run times; null while showing what the server has.
@@ -135,8 +138,8 @@ export function Settings() {
           message.success(data.message);
           setEditingTimes(null);
         },
-        onError: () => {
-          message.error('Failed to update schedule');
+        onError: (error) => {
+          message.error(`Failed to update schedule: ${getErrorMessage(error)}`);
         },
       }
     );
@@ -328,6 +331,13 @@ export function Settings() {
           <div style={{ textAlign: 'center', padding: 24 }}>
             <Spin />
           </div>
+        ) : jobsError && !jobsData ? (
+          <LoadError
+            title="Failed to load the scheduled jobs"
+            error={jobsError}
+            onRetry={() => void refetchJobs()}
+            retrying={jobsFetching}
+          />
         ) : (
           <Table<Job>
             dataSource={jobsData?.jobs ?? []}

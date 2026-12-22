@@ -4,6 +4,7 @@ import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import { useJobRuns } from '../../hooks';
 import type { JobRun } from '../../types';
+import { LoadError } from './LoadError';
 
 const { Text, Paragraph } = Typography;
 
@@ -137,7 +138,7 @@ function RunDetails({ run }: { run: JobRun }) {
 
 export function RunHistoryCard({ style }: { style?: React.CSSProperties }) {
   const [jobType, setJobType] = useState<string | undefined>(undefined);
-  const { data: runs, isLoading } = useJobRuns(jobType);
+  const { data: runs, isLoading, isFetching, error, refetch } = useJobRuns(jobType);
 
   return (
     <Card
@@ -157,19 +158,28 @@ export function RunHistoryCard({ style }: { style?: React.CSSProperties }) {
         />
       }
     >
-      <Table<JobRun>
-        dataSource={runs ?? []}
-        columns={columns}
-        rowKey="id"
-        loading={isLoading}
-        pagination={false}
-        size="small"
-        expandable={{
-          expandedRowRender: (run) => <RunDetails run={run} />,
-          rowExpandable: (run) => Boolean(run.details || run.message || run.results?.length),
-        }}
-        locale={{ emptyText: 'No runs recorded yet' }}
-      />
+      {error && !runs ? (
+        <LoadError
+          title="Failed to load the run history"
+          error={error}
+          onRetry={() => void refetch()}
+          retrying={isFetching}
+        />
+      ) : (
+        <Table<JobRun>
+          dataSource={runs ?? []}
+          columns={columns}
+          rowKey="id"
+          loading={isLoading}
+          pagination={false}
+          size="small"
+          expandable={{
+            expandedRowRender: (run) => <RunDetails run={run} />,
+            rowExpandable: (run) => Boolean(run.details || run.message || run.results?.length),
+          }}
+          locale={{ emptyText: 'No runs recorded yet' }}
+        />
+      )}
     </Card>
   );
 }

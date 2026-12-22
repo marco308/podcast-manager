@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { App } from 'antd';
+import { getErrorMessage } from '../../api';
 import type { Podcast } from '../../types';
 import {
   podcastKeys,
@@ -99,9 +100,9 @@ export function usePodcastAssignments({ onLeft }: UsePodcastAssignmentsOptions) 
         ]);
 
         message.success('Playlist assignments updated');
-      } catch {
+      } catch (err: unknown) {
         void refetchPodcasts();
-        message.error('Failed to update playlist assignments');
+        message.error(`Failed to update playlist assignments: ${getErrorMessage(err)}`);
       }
     });
 
@@ -111,9 +112,9 @@ export function usePodcastAssignments({ onLeft }: UsePodcastAssignmentsOptions) 
       try {
         await updatePodcast.mutateAsync({ podcastId, data: { is_sequential: checked } });
         message.success(checked ? 'Marked as sequential' : 'Removed sequential flag');
-      } catch {
+      } catch (err: unknown) {
         void refetchPodcasts();
-        message.error('Failed to update');
+        message.error(`Failed to update the podcast: ${getErrorMessage(err)}`);
       }
     });
 
@@ -128,8 +129,10 @@ export function usePodcastAssignments({ onLeft }: UsePodcastAssignmentsOptions) 
         });
         message.success(archived ? `Archived "${podcast.name}"` : `Restored "${podcast.name}"`);
         onLeft();
-      } catch {
-        message.error(archived ? 'Failed to archive podcast' : 'Failed to restore podcast');
+      } catch (err: unknown) {
+        message.error(
+          `Failed to ${archived ? 'archive' : 'restore'} the podcast: ${getErrorMessage(err)}`
+        );
       }
     });
 
@@ -139,8 +142,8 @@ export function usePodcastAssignments({ onLeft }: UsePodcastAssignmentsOptions) 
         await unfollowPodcast.mutateAsync(podcastId);
         message.success(`Unfollowed "${podcastName}"`);
         onLeft();
-      } catch {
-        message.error('Failed to unfollow podcast');
+      } catch (err: unknown) {
+        message.error(`Failed to unfollow the podcast: ${getErrorMessage(err)}`);
       }
     });
 

@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import {
   Alert,
-  Avatar,
   Button,
   Card,
   Descriptions,
@@ -13,16 +12,18 @@ import {
   Typography,
 } from 'antd';
 import type { TableProps } from 'antd';
-import {
-  ArrowLeftOutlined,
-  EditOutlined,
-  ExportOutlined,
-  PlayCircleOutlined,
-} from '@ant-design/icons';
+import { ArrowLeftOutlined, EditOutlined, ExportOutlined } from '@ant-design/icons';
 import { Link, useParams } from 'react-router';
 import dayjs from 'dayjs';
 import { usePlaylist, usePlaylistPodcasts, useRunPlaylistWithFeedback } from '../hooks';
-import { LastRunTag, LoadingSpinner, PlaylistFormModal, SleepTag } from '../components';
+import {
+  LastRunTag,
+  LoadingSpinner,
+  PlaylistFormModal,
+  PodcastCell,
+  RunPlaylistButton,
+  SleepTag,
+} from '../components';
 import { getErrorMessage } from '../api';
 import {
   arrangementLabel,
@@ -62,48 +63,7 @@ function PodcastsSection({ playlist, onEdit }: { playlist: Playlist; onEdit: () 
     {
       title: 'Podcast',
       key: 'podcast',
-      render: (_, row) => (
-        <Space size={8}>
-          {row.image_url ? (
-            <Avatar
-              src={row.image_url}
-              size={32}
-              shape="square"
-              style={{ borderRadius: 6, flexShrink: 0 }}
-            >
-              {row.name[0]}
-            </Avatar>
-          ) : null}
-          <div style={{ minWidth: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Text ellipsis style={{ maxWidth: 260 }}>
-                {row.name}
-              </Text>
-              {row.is_sequential && (
-                <Tooltip title="Sequential: takes from the oldest unfinished episode unless overridden">
-                  <Tag color="blue" style={{ fontSize: 10, margin: 0 }}>
-                    SEQ
-                  </Tag>
-                </Tooltip>
-              )}
-              {/* Still assigned, but the sync found it gone from the Spotify
-                  library, so the next build skips it (issue #240). */}
-              {row.missing_since && (
-                <Tooltip title="Not in your Spotify library any more — this show contributes no episodes, and will be removed from the app if it stays away">
-                  <Tag color="warning" style={{ fontSize: 10, margin: 0 }}>
-                    NOT ON SPOTIFY
-                  </Tag>
-                </Tooltip>
-              )}
-            </div>
-            {row.publisher && (
-              <Text type="secondary" style={{ fontSize: 12 }} ellipsis>
-                {row.publisher}
-              </Text>
-            )}
-          </div>
-        </Space>
-      ),
+      render: (_, row) => <PodcastCell podcast={row} nameWidth={260} />,
     },
     {
       title: 'Rule',
@@ -178,9 +138,6 @@ export function PlaylistDetail() {
   const [isEditOpen, setIsEditOpen] = useState(false);
 
   const { run, isRunning } = useRunPlaylistWithFeedback();
-  const handleRun = () => {
-    if (playlist) void run(playlist.id);
-  };
 
   const backLink = (
     <Link to="/playlists">
@@ -245,41 +202,11 @@ export function PlaylistDetail() {
           </Text>
         </div>
         <Space wrap>
-          {/* Disabled playlists are never written to on Spotify, manual runs
-              included (issue #239) — the backend refuses them with a 409.
-              The span is the tooltip's trigger: antd 6 no longer wraps a
-              disabled child, and a disabled <button> fires no mouse events.
-              When it is disabled the span is focusable and carries the
-              explanation, and the tooltip opens on focus too, so the reason
-              reaches keyboard and screen-reader users as well as hover. */}
-          <Tooltip
-            title={playlist.is_enabled ? undefined : 'Disabled — enable it to run it'}
-            trigger={['hover', 'focus']}
-          >
-            <span
-              style={{
-                display: 'inline-block',
-                cursor: playlist.is_enabled ? undefined : 'not-allowed',
-              }}
-              tabIndex={playlist.is_enabled ? undefined : 0}
-              role={playlist.is_enabled ? undefined : 'button'}
-              aria-disabled={playlist.is_enabled ? undefined : true}
-              aria-label={
-                playlist.is_enabled ? undefined : 'Run: unavailable, this playlist is disabled'
-              }
-            >
-              <Button
-                icon={<PlayCircleOutlined />}
-                onClick={handleRun}
-                loading={isRunning(playlist.id)}
-                disabled={!playlist.is_enabled}
-                style={playlist.is_enabled ? undefined : { pointerEvents: 'none' }}
-                aria-hidden={playlist.is_enabled ? undefined : true}
-              >
-                Run
-              </Button>
-            </span>
-          </Tooltip>
+          <RunPlaylistButton
+            playlist={playlist}
+            onRun={(playlistId) => void run(playlistId)}
+            running={isRunning(playlist.id)}
+          />
           <Button icon={<EditOutlined />} onClick={() => setIsEditOpen(true)}>
             Edit
           </Button>

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Typography, Button, Space, Alert, Switch } from 'antd';
 import { SyncOutlined } from '@ant-design/icons';
 import { usePodcasts, useSyncPodcastsWithFeedback } from '../hooks';
-import { PodcastTable, LoadingSpinner } from '../components';
+import { PodcastTable, LoadError, LoadingSpinner } from '../components';
 
 const { Title, Text } = Typography;
 
@@ -12,8 +12,10 @@ export function Podcasts() {
   const {
     data: podcasts,
     isLoading,
+    isFetching,
     isPlaceholderData,
     error,
+    refetch,
   } = usePodcasts({ includeArchived: showArchived });
   const { sync: handleSync, isPending: syncPending } = useSyncPodcastsWithFeedback();
 
@@ -23,13 +25,14 @@ export function Podcasts() {
     return <LoadingSpinner tip="Loading podcasts..." />;
   }
 
-  if (error) {
+  // A failed refresh keeps showing the list that did load.
+  if (error && !podcasts) {
     return (
-      <Alert
-        type="error"
-        message="Failed to load podcasts"
-        description="Please try refreshing the page or syncing your podcasts again."
-        showIcon
+      <LoadError
+        title="Failed to load podcasts"
+        error={error}
+        onRetry={() => void refetch()}
+        retrying={isFetching}
       />
     );
   }
