@@ -80,9 +80,6 @@ class PlaylistResponse(PlaylistBase):
     last_run_status: LastRunStatus | None = None
     last_run_error: str | None = None
     last_run_at: datetime | None = None
-    # Always False: the setting was removed (issue #238), but installed iOS
-    # builds decode it as a required field. Drop once they are gone.
-    is_weekend_only: bool = False
 
 
 class PlaylistUpdate(BaseModel):

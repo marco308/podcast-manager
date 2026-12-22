@@ -342,7 +342,7 @@ async def test_unfollow_recovers_from_401(maker, monkeypatch):
     tm = _wire_spotify(monkeypatch, _expired_old_token(lambda _r: httpx.Response(200)))
 
     async with maker() as db:
-        await unfollow_podcast(podcast_id="1", session=SESSION, db=db)
+        await unfollow_podcast(podcast_id=1, session=SESSION, db=db)
         remaining = (await db.execute(select(Podcast))).scalars().all()
 
     assert remaining == []
@@ -356,7 +356,7 @@ async def test_unfollow_spotify_failure_is_502_and_keeps_podcast(maker, monkeypa
 
     async with maker() as db:
         with pytest.raises(HTTPException) as exc_info:
-            await unfollow_podcast(podcast_id="1", session=SESSION, db=db)
+            await unfollow_podcast(podcast_id=1, session=SESSION, db=db)
         await db.rollback()
         remaining = (await db.execute(select(Podcast))).scalars().all()
 

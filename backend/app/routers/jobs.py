@@ -44,7 +44,7 @@ class JobStatus(BaseModel):
     last_run_status: str | None
     type: str
     is_configurable: bool
-    # First run time only, for installed iOS builds that know just one.
+    # First run time only, for iOS build 7 and older (docs/old-app-versions.md).
     schedule: ScheduleTime | None = None
     schedule_times: list[ScheduleTime] | None = None
     schedule_timezone: str | None = None
@@ -155,7 +155,8 @@ async def jobs_status(user_id: int = Depends(get_current_user_id)) -> dict:
 
 class UpdateScheduleRequest(BaseModel):
     """Either ``times`` (1 to MAX_PLAYLIST_UPDATE_TIMES run times) or the
-    single ``hour`` + ``minute`` that installed iOS builds still send.
+    single ``hour`` + ``minute`` that iOS build 7 and older send
+    (docs/old-app-versions.md).
     ``times`` wins when both are present."""
 
     times: list[ScheduleTime] | None = Field(default=None, min_length=1, max_length=MAX_PLAYLIST_UPDATE_TIMES)

@@ -80,8 +80,9 @@ async def get_job_status() -> list[dict]:
             times = schedule.trigger_times(job.trigger) or [
                 (settings.PLAYLIST_UPDATE_HOUR, settings.PLAYLIST_UPDATE_MINUTE)
             ]
-            # ``schedule`` is the first time, kept for installed iOS builds that
-            # only know about one; ``schedule_times`` is the full list.
+            # ``schedule`` is the first time, kept for iOS build 7 and older,
+            # which only know about one (docs/old-app-versions.md);
+            # ``schedule_times`` is the full list.
             info["schedule"] = {"hour": times[0][0], "minute": times[0][1]}
             info["schedule_times"] = [{"hour": hour, "minute": minute} for hour, minute in times]
             # The zone those hours and minutes are in — not the viewer's.

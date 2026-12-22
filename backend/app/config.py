@@ -63,7 +63,8 @@ class Settings(BaseSettings):
     # Spotify OAuth
     SPOTIFY_CLIENT_ID: str
     SPOTIFY_CLIENT_SECRET: str
-    SPOTIFY_REDIRECT_URI: str = "http://localhost:8000/api/auth/callback"
+    # 127.0.0.1 over HTTPS, as in .env.example: Spotify rejects localhost.
+    SPOTIFY_REDIRECT_URI: str = "https://127.0.0.1:8000/api/auth/callback"
     SPOTIFY_SCOPES: str = (
         "user-read-playback-position "
         "user-library-read "

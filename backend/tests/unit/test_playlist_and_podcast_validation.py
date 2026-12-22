@@ -4,8 +4,6 @@
   repeated list used to leave two rows on one position.
 - Add loads podcasts and assignments in two queries, and a concurrent add of
   the same pair is a 409 rather than an IntegrityError 500.
-- ``/podcasts/{ref}`` treats only ASCII digits as an id ("²".isdigit() is
-  True, but int("²") raises).
 - IDs too big for SQLite's INTEGER are a 422/404, not an OverflowError 500.
 - Unfollowing a podcast holds ``library_sync_lock``; deleting a playlist
   holds ``playlist_write_lock`` even without ``remove_from_spotify``.
@@ -43,9 +41,8 @@ from app.routers.playlists import (
     replace_playlist_podcasts,
     update_playlist,
 )
-from app.routers.podcasts import get_podcast, unfollow_podcast
+from app.routers.podcasts import unfollow_podcast
 from app.schemas.playlist import (
-    DB_ID_MAX,
     PlaylistPodcastAdd,
     PlaylistPodcastReorder,
     PlaylistPodcastsReplace,
@@ -190,29 +187,6 @@ class TestAddPodcasts:
         assert count == 1
 
 
-class TestPodcastRef:
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "ref",
-        [
-            pytest.param("²", id="superscript-two"),
-            pytest.param("١", id="arabic-indic-one"),
-            pytest.param(str(DB_ID_MAX + 1), id="past-int64"),
-            pytest.param("9" * 5000, id="past-int-digit-limit"),
-            pytest.param("0" * 5000, id="zeros"),
-        ],
-    )
-    async def test_odd_refs_are_404_not_500(self, db, ref):
-        with pytest.raises(HTTPException) as exc:
-            await get_podcast(podcast_id=ref, user_id=1, db=db)
-        assert exc.value.status_code == 404
-
-    @pytest.mark.asyncio
-    async def test_leading_zeros_still_resolve(self, db):
-        response = await get_podcast(podcast_id="002", user_id=1, db=db)
-        assert response.id == 2
-
-
 class TestOversizedIds:
     """Bounds on path, query and body IDs are enforced before the database."""
 
@@ -242,6 +216,11 @@ class TestOversizedIds:
             ("DELETE", f"/playlists/1/podcasts/{2**63}"),
             ("POST", f"/playlists/{2**63}/run"),
             ("GET", f"/podcasts?offset={2**63}"),
+            ("GET", f"/podcasts/{2**63}"),
+            ("PATCH", f"/podcasts/{2**63}"),
+            ("DELETE", "/podcasts/0"),
+            # A Spotify show id: podcasts are keyed by integer only (issue #446).
+            ("GET", "/podcasts/4rOoJ6Egrf8K2IrywzwOMk"),
         ],
     )
     def test_path_and_query_ids_are_422(self, client, method, path):
@@ -276,7 +255,7 @@ class TestUnfollowTakesTheSyncLock:
         await locks.library_sync_lock.acquire()
         try:
             with pytest.raises(HTTPException) as exc:
-                await unfollow_podcast("1", session=SESSION, db=db)
+                await unfollow_podcast(1, session=SESSION, db=db)
         finally:
             locks.library_sync_lock.release()
 
@@ -288,7 +267,7 @@ class TestUnfollowTakesTheSyncLock:
     async def test_unfollow_deletes_the_podcast_and_its_assignments(self, db, spotify):
         await _assign(db, 1, 2)
 
-        await unfollow_podcast("1", session=SESSION, db=db)
+        await unfollow_podcast(1, session=SESSION, db=db)
 
         spotify.unfollow_show.assert_awaited_once()
         assert spotify.unfollow_show.await_args.args == ("show1",)

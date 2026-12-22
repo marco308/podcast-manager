@@ -37,8 +37,8 @@ DISABLED_PLAYLIST_DETAIL = "This playlist is disabled. Enable it to run it."
 
 # The opt-in for an async run (issue #242): RFC 7240's ``Prefer:
 # respond-async``. Without it a run is served synchronously, exactly as
-# before, because installed iOS builds send no such header and decode the
-# synchronous response.
+# before, for iOS builds up to 14, which send no such header and decode the
+# synchronous response. When it can go: docs/old-app-versions.md.
 RESPOND_ASYNC = "respond-async"
 
 RUN_ACCEPTED_RESPONSES: dict[int | str, dict] = {

@@ -2,11 +2,12 @@
 
 A manual run is recorded in SyncLog as ``manual_playlist_update``, whichever
 way it is served. Synchronously, the request does the work and answers with
-the result, as it always has (installed iOS builds rely on that). With
+the result, as it always has (old iOS builds rely on that, see docs/old-app-versions.md). With
 ``Prefer: respond-async`` the request only takes the write lock and records
 the run, answers ``202`` with the run's id, and the work carries on here, in
 a background task the client polls through ``GET /api/jobs/runs/{id}`` —
-so nginx's 30s ``proxy_read_timeout`` can no longer cut a long build off.
+so no proxy's read timeout can cut a long build off (the bundled nginx waits
+five minutes, but others in front of it may not).
 
 The lock hand-off: the request acquires ``playlist_write_lock`` *before* it
 answers and pushes its release onto an :class:`~contextlib.AsyncExitStack`

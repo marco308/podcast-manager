@@ -4,7 +4,8 @@ Three named loggers keep the streams apart:
 
 - ``podcast_manager.http``: one line per request (replaces uvicorn's access
   log, which ``entrypoint.sh`` turns off): method, route template, status,
-  duration_ms, request_id. Never the query string or a body.
+  duration_ms, request_id, and client_version when the app sends one. Never
+  the query string or a body.
 - ``podcast_manager.events``: named domain events, e.g. every job run's
   outcome (see ``app.jobs.sync_log``).
 - ``podcast_manager.error``: unhandled exceptions, with traceback.
@@ -46,6 +47,11 @@ REQUEST_ID_SCOPE_KEY = "podcast_manager.request_id"
 # than repaired, so a client can't inject into log lines or headers.
 _REQUEST_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,64}")
 
+# The iOS app names itself, e.g. ``ios/1.0 (14)``, so the access log shows which
+# builds are still in use (docs/old-app-versions.md). Same rule as the request
+# id: anything that doesn't look like one is left out, not repaired.
+_CLIENT_VERSION_RE = re.compile(r"[a-z]{1,16}/[0-9A-Za-z.-]{1,24}(?: \([0-9A-Za-z.-]{1,24}\))?")
+
 request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
 
 _events_logger = logging.getLogger(EVENTS_LOGGER)
@@ -61,6 +67,11 @@ def sanitise_request_id(raw: str | None) -> str:
     if raw and _REQUEST_ID_RE.fullmatch(raw):
         return raw
     return new_request_id()
+
+
+def sanitise_client_version(raw: str) -> str | None:
+    """``raw`` if it is a plausible ``X-Client-Version``, otherwise None."""
+    return raw if _CLIENT_VERSION_RE.fullmatch(raw) else None
 
 
 def current_request_id() -> str | None:
@@ -212,11 +223,12 @@ class ObservabilityMiddleware:
             await self.app(scope, receive, send)
             return
 
-        inbound = None
+        inbound = client_version = None
         for name, value in scope.get("headers", []):
-            if name == b"x-request-id":
+            if name == b"x-request-id" and inbound is None:
                 inbound = value.decode("latin-1")
-                break
+            elif name == b"x-client-version" and client_version is None:
+                client_version = sanitise_client_version(value.decode("latin-1"))
         request_id = sanitise_request_id(inbound)
         scope[REQUEST_ID_SCOPE_KEY] = request_id
         token = request_id_var.set(request_id)
@@ -251,6 +263,7 @@ class ObservabilityMiddleware:
                         "status": status,
                         "duration_ms": round(duration * 1000, 2),
                         "request_id": request_id,
+                        **({"client_version": client_version} if client_version else {}),
                     },
                 )
             request_id_var.reset(token)

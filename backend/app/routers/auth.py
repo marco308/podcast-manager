@@ -475,8 +475,8 @@ async def _complete_login(
 
 class MobileExchangeRequest(BaseModel):
     code: str = Field(min_length=16, max_length=128)
-    # Required when the login sent a code_challenge; builds that predate
-    # issue #307 send neither.
+    # Required when the login sent a code_challenge; iOS build 12
+    # and older send neither (docs/old-app-versions.md).
     code_verifier: str | None = Field(default=None, min_length=43, max_length=128)
 
 
