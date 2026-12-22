@@ -19,6 +19,7 @@ from app.database import get_db
 from app.jobs import locks
 from app.models.session import Session
 from app.models.user import User
+from app.observability import log_old_client
 from app.rate_limit import limiter
 from app.schemas.common import MessageResponse
 from app.schemas.user import UserResponse
@@ -522,6 +523,8 @@ async def mobile_exchange(
     if pending is None:
         logger.warning("Mobile exchange attempted with invalid or expired code")
         raise HTTPException(status_code=401, detail="Invalid or expired exchange code")
+    if pending.code_challenge is None:
+        log_old_client("unbound_exchange_code")
     return MobileExchangeResponse(
         session_id=pending.session_id,
         csrf_token=pending.csrf_token,

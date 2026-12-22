@@ -216,7 +216,7 @@ rolls out new images and updates the Swarm services. Set `REGISTRY=ghcr.io/<owne
 
 ## iOS companion app
 
-A native SwiftUI app lives in [`ios/`](ios/). It uses the same backend, and you enter the server URL on the login screen. It can do everything the web app does with playlists: create, edit and delete them, add, remove and reorder their shows, set each show's own rule, and run them. It also browses and syncs podcasts, marks shows sequential, and views or changes the job schedule. Only unfollowing a podcast stays in the web app (or Spotify).
+A native SwiftUI app lives in [`ios/`](ios/). It uses the same backend, and you enter the server URL on the login screen. It can do everything the web app does with playlists: create, edit and delete them, add, remove and reorder their shows, set each show's own rule, and run them. It also browses and syncs podcasts, marks shows sequential, and views or changes the job schedule. Archiving or unfollowing a podcast and browsing Run History stay in the web app.
 
 It isn't on the App Store, so you build it yourself with Xcode. See [ios/README.md](ios/README.md).
 

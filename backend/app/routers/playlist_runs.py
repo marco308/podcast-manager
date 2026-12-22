@@ -18,6 +18,7 @@ from app.jobs import manual_run
 from app.jobs.sync_log import SyncLogRun, sync_log_run
 from app.models.session import Session
 from app.models.sync_log import SyncStatus
+from app.observability import log_old_client
 from app.rate_limit import limiter
 from app.routers._deps import PlaylistId, get_owned_playlist, get_user, playlist_write_lock_or_409, sign_out_for_reauth
 from app.routers.auth import validate_csrf_token
@@ -147,6 +148,7 @@ async def run_playlist_update(
 
         return await _accept_async_run(stack, work, f"Updating playlist '{playlist.name}'")
 
+    log_old_client("sync_run")
     # Build and update the playlist — use the same TokenManager-based
     # plumbing as the scheduled job so manual runs also get just-in-time
     # token refresh at the write boundary (issue #89, AC #5).
@@ -226,6 +228,7 @@ async def run_all_playlist_updates(
 
         return await _accept_async_run(stack, work, "Updating all enabled playlists")
 
+    log_old_client("sync_run")
     # Update all playlists — same plumbing as the scheduled job (issue #89).
     # Take the shared write lock so manual fan-out serialises against the
     # daily rebuild and the cleanup job (issue #89, PR3, AC #3).

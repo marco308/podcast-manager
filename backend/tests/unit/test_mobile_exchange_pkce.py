@@ -7,6 +7,7 @@ redeemable with that verifier. Builds that send no challenge keep working.
 
 import base64
 import hashlib
+import logging
 import secrets
 from unittest.mock import AsyncMock
 
@@ -14,6 +15,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from app.observability import EVENTS_LOGGER
 from app.rate_limit import limiter
 from app.routers import auth as auth_module
 from app.routers.auth import MOBILE_CHALLENGE_COOKIE, callback, login
@@ -153,10 +155,14 @@ class TestEndpoint:
         assert response.status_code == 401
 
     @pytest.mark.asyncio
-    async def test_old_build_without_verifier_still_works(self):
+    async def test_old_build_without_verifier_still_works_and_is_logged(self, caplog):
         code = await issue_exchange_code("sid", "csrf")
-        response = self._client().post("/api/auth/mobile-exchange", json={"code": code})
+        with caplog.at_level(logging.INFO, logger=EVENTS_LOGGER):
+            response = self._client().post("/api/auth/mobile-exchange", json={"code": code})
         assert response.status_code == 200
+        assert [(r.event, r.path) for r in caplog.records if r.name == EVENTS_LOGGER] == [
+            ("old_client", "unbound_exchange_code")
+        ]
 
 
 class TestCallbackWiring:

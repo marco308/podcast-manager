@@ -83,6 +83,15 @@ def log_event(event: str, **fields) -> None:
     _events_logger.info(event, extra={"event": event, **fields})
 
 
+def log_old_client(path: str) -> None:
+    """Record that a request used code kept only for old app builds.
+
+    docs/old-app-versions.md lists the paths. No ``old_client`` event for one
+    in the log means nothing needs it any more.
+    """
+    log_event("old_client", path=path)
+
+
 # --- formatting --------------------------------------------------------------
 
 # Attributes every LogRecord has; anything else on a record came from
