@@ -26,6 +26,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.database import async_session_maker
 from app.models.user import User
+from app.services.credentials import SpotifySignInExpiredError
 from app.services.encryption import TokenDecryptionError, get_encryption_service
 from app.services.spotify import SpotifyService
 
@@ -97,6 +98,7 @@ class TokenManager:
         Raises:
             RuntimeError: if the user no longer exists.
             TokenDecryptionError: if the stored token can't be decrypted.
+            SpotifySignInExpiredError: if Spotify rejects the refresh token.
         """
         # Fast path: read current token state without acquiring the lock.
         async with async_session_maker() as db:
@@ -142,6 +144,7 @@ class TokenManager:
         Raises:
             RuntimeError: if the user no longer exists.
             TokenDecryptionError: if a stored token can't be decrypted.
+            SpotifySignInExpiredError: if Spotify rejects the refresh token.
         """
         lock = self._lock_for(self._user_id)
         async with lock, async_session_maker() as db:
@@ -179,7 +182,11 @@ class TokenManager:
             logger.error("Stored Spotify refresh token could not be decrypted; the user must sign in again")
             raise
         spotify = SpotifyService()
-        token_data = await spotify.refresh_access_token(refresh_token)
+        try:
+            token_data = await spotify.refresh_access_token(refresh_token)
+        except SpotifySignInExpiredError:
+            logger.error("Spotify no longer accepts the stored refresh token; the user must sign in again")
+            raise
 
         encrypted_access = self._encryption.encrypt(token_data["access_token"])
         encrypted_refresh = self._encryption.encrypt(token_data["refresh_token"])

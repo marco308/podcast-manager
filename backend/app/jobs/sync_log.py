@@ -21,13 +21,9 @@ from app import metrics
 from app.database import async_session_maker
 from app.models.sync_log import SyncLog, SyncStatus
 from app.observability import log_event
-from app.services.encryption import is_unreadable_credentials
+from app.services.credentials import find_reauth_error
 
 logger = logging.getLogger(__name__)
-
-# failure_code for a run that hit stored Spotify tokens it could not decrypt
-# (issue #308). The user has to sign in again; Spotify itself refused nothing.
-CREDENTIALS_UNREADABLE_FAILURE_CODE = "credentials_unreadable"
 
 # failure_code written by the startup sweep below. Distinct from the codes
 # classify_failure produces so the history can tell "the job broke" apart
@@ -230,18 +226,20 @@ def classify_failure(
     and a playlist called "Top 401" used to classify as ``token_expired``.
 
     Returns:
-        One of: credentials_unreadable, rate_limit, token_expired,
-        playlist_write_failed, partial, unknown — or None if there were no
-        failures.
+        One of: credentials_unreadable, signin_expired, rate_limit,
+        token_expired, playlist_write_failed, partial, unknown — or None if
+        there were no failures.
     """
     if not error_messages and not exceptions:
         return None
 
-    # Stored tokens that can't be decrypted are not a Spotify failure: no
-    # request was refused, and no retry helps until the user signs in again
-    # (issue #308). They outrank everything else for that reason.
-    if any(is_unreadable_credentials(exc) for exc in exceptions):
-        return CREDENTIALS_UNREADABLE_FAILURE_CODE
+    # A stored sign-in that can't be read (issue #308) or that Spotify has
+    # ended (issue #432): no retry helps until the user signs in again, so it
+    # outranks everything else.
+    for exc in exceptions:
+        reauth_error = find_reauth_error(exc)
+        if reauth_error is not None:
+            return reauth_error.failure_code
 
     statuses: list[int] = []
     methods: list[str] = []

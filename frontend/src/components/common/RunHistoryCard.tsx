@@ -20,6 +20,7 @@ const JOB_TYPE_LABELS: Record<string, string> = {
 const FAILURE_LABELS: Record<string, string> = {
   interrupted: 'Interrupted by a restart',
   credentials_unreadable: 'Sign in again',
+  signin_expired: 'Sign-in ended, sign in again',
   rate_limit: 'Spotify rate limit',
   token_expired: 'Spotify sign-in expired',
   playlist_write_failed: 'Spotify refused a write',

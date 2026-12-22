@@ -27,7 +27,7 @@ from app.jobs.sync_log import SyncLogRun, classify_failure
 from app.models.playlist import Playlist
 from app.models.sync_log import SyncStatus
 from app.models.user import User
-from app.services.encryption import is_unreadable_credentials
+from app.services.credentials import SpotifyReauthError, find_reauth_error
 from app.services.playlist_builder import PlaylistBuilder, PlaylistUpdateResult
 from app.services.token_manager import TokenManager
 
@@ -39,18 +39,14 @@ MANUAL_PLAYLIST_UPDATE_JOB_TYPE = "manual_playlist_update"
 # handed to the client (issue #161).
 GENERIC_FAILURE = "Failed to update playlist. Check the server logs for details."
 
-# What a client is told when the stored Spotify tokens can't be decrypted
-# (issue #308). Same words as the synchronous path's 401.
-CREDENTIALS_UNREADABLE_MESSAGE = "Stored credentials could not be read. Please sign in again."
-
 # Background runs in flight. The event loop only keeps weak references to
 # tasks, so without this a run could be garbage-collected mid-build.
 _background_runs: set[asyncio.Task] = set()
 
 
-def credentials_unreadable(results: list[PlaylistUpdateResult]) -> bool:
-    """Whether any result failed on stored tokens that can't be decrypted."""
-    return any(r.exception is not None and is_unreadable_credentials(r.exception) for r in results)
+def reauth_error(results: list[PlaylistUpdateResult]) -> SpotifyReauthError | None:
+    """The unusable sign-in that failed any of ``results``, if one did."""
+    return next((error for r in results if (error := find_reauth_error(r.exception))), None)
 
 
 def result_entry(r: PlaylistUpdateResult) -> dict:
@@ -81,15 +77,15 @@ def single_run_message(r: PlaylistUpdateResult) -> str:
         return f"Playlist '{r.playlist_name}' updated with warnings: {r.error}"
     if r.success:
         return f"Playlist '{r.playlist_name}' updated successfully"
-    if credentials_unreadable([r]):
-        return CREDENTIALS_UNREADABLE_MESSAGE
+    if error := reauth_error([r]):
+        return error.user_message
     return GENERIC_FAILURE
 
 
 def run_all_message(results: list[PlaylistUpdateResult]) -> str:
     """The message ``POST /playlists/run-all`` gives for its results."""
-    if credentials_unreadable(results):
-        return CREDENTIALS_UNREADABLE_MESSAGE
+    if error := reauth_error(results):
+        return error.user_message
     skipped = [r for r in results if r.skipped]
     partial = [r for r in results if r.partial]
     successful = [r for r in results if r.success and not r.skipped]

@@ -33,7 +33,7 @@ from app.models.podcast import Podcast
 from app.models.sleep_episode import SleepEpisode
 from app.models.user import User
 from app.services.assignment_rules import ResolvedRule, resolve_rule
-from app.services.encryption import is_unreadable_credentials
+from app.services.credentials import find_reauth_error
 from app.services.spotify import MAX_RETRY_AFTER_SECONDS, SpotifyService
 from app.services.token_manager import TokenManager
 
@@ -55,8 +55,8 @@ def describe_build_failure(exc: BaseException) -> str:
     Built from the exception's type and HTTP status, never its text, which
     can hold anything Spotify or a library put in it (issue #161).
     """
-    if is_unreadable_credentials(exc):
-        return "The stored Spotify sign-in could not be read. Sign in again."
+    if reauth_error := find_reauth_error(exc):
+        return reauth_error.user_message
     if isinstance(exc, PlaylistBuildError):
         return "No podcast's episodes could be fetched, so the playlist was left unchanged."
     http_error = _find_http_status_error(exc)

@@ -6,10 +6,10 @@ from sqlalchemy import select
 
 from app.database import async_session_maker
 from app.jobs import locks
-from app.jobs.sync_log import CREDENTIALS_UNREADABLE_FAILURE_CODE, classify_failure, sync_log_run
+from app.jobs.sync_log import classify_failure, sync_log_run
 from app.models.sync_log import SyncStatus
 from app.models.user import User
-from app.services.encryption import is_unreadable_credentials
+from app.services.credentials import find_reauth_error
 from app.services.library_sync import sync_library
 from app.services.playlist_builder import PlaylistBuilder
 from app.services.spotify import SpotifyService
@@ -58,7 +58,7 @@ async def sync_all_libraries() -> None:
 
         summaries: list[str] = []
         errors: list[str] = []
-        credentials_unreadable = False
+        failure_code = "unknown"
 
         # The lock covers each user's commit, not just its walk: releasing
         # before the commit would leave the pending insert invisible to a
@@ -80,9 +80,9 @@ async def sync_all_libraries() -> None:
                         # A partial walk leaves uncommitted upserts and, by
                         # construction, no reconciliation — roll the lot back
                         # so the library is never half-updated from a half-read.
-                        if is_unreadable_credentials(e):
-                            credentials_unreadable = True
-                            logger.error(f"Library sync skipped user {user_id}: stored credentials are unreadable")
+                        if reauth_error := find_reauth_error(e):
+                            failure_code = reauth_error.failure_code
+                            logger.error(f"Library sync skipped user {user_id}: {reauth_error}")
                         else:
                             logger.error(f"Library sync failed for user {user_id}: {e}")
                         errors.append(f"User {user_id}: {e}")
@@ -95,9 +95,7 @@ async def sync_all_libraries() -> None:
         run.finish(
             status=SyncStatus.SUCCESS if not errors else SyncStatus.FAILED,
             details=details,
-            failure_code=(
-                None if not errors else CREDENTIALS_UNREADABLE_FAILURE_CODE if credentials_unreadable else "unknown"
-            ),
+            failure_code=failure_code if errors else None,
         )
 
     logger.info(f"Library sync job completed: {details}")

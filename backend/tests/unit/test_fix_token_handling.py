@@ -538,7 +538,7 @@ def test_jobs_classify_unreadable_credentials_apart_from_spotify_errors():
             error_messages=["a", "b"],
             exceptions=[rate_limited, wrapped],
         )
-        == sync_log.CREDENTIALS_UNREADABLE_FAILURE_CODE
+        == "credentials_unreadable"
     )
     assert (
         sync_log.classify_failure(
@@ -550,7 +550,7 @@ def test_jobs_classify_unreadable_credentials_apart_from_spotify_errors():
 
 @pytest.mark.asyncio
 async def test_reauth_response_clears_session_cookies():
-    response = await reauth_required_handler(MagicMock(), ReauthRequired())
+    response = await reauth_required_handler(MagicMock(), ReauthRequired("Please sign in again."))
 
     assert response.status_code == 401
     cookies = response.headers.getlist("set-cookie")

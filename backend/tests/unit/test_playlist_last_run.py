@@ -152,7 +152,7 @@ class TestDescribeBuildFailure:
         [
             (_http_error(429, "GET"), "rate limit"),
             (_http_error(401, "GET"), "refused the sign-in"),
-            (TokenDecryptionError("key"), "Sign in again"),
+            (TokenDecryptionError("key"), "sign in again"),
             (PlaylistBuildError("x"), "No podcast's episodes"),
             (RuntimeError("secret detail"), "Check the server logs"),
         ],
