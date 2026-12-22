@@ -29,7 +29,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
 from app.jobs import locks
-from app.models import Playlist, PlaylistPodcast, Podcast, User
+from app.models import PickFrom, Playlist, PlaylistPodcast, Podcast, User
 from app.routers import playlists as playlists_module
 from app.routers import podcasts as podcasts_module
 from app.routers.auth import get_current_user_id, validate_csrf_token
@@ -38,10 +38,17 @@ from app.routers.playlists import (
     delete_playlist,
     list_spotify_playlists,
     reorder_playlist_podcasts,
+    replace_playlist_podcasts,
     update_playlist,
 )
 from app.routers.podcasts import get_podcast, unfollow_podcast
-from app.schemas.playlist import DB_ID_MAX, PlaylistPodcastAdd, PlaylistPodcastReorder, PlaylistUpdate
+from app.schemas.playlist import (
+    DB_ID_MAX,
+    PlaylistPodcastAdd,
+    PlaylistPodcastReorder,
+    PlaylistPodcastsReplace,
+    PlaylistUpdate,
+)
 
 SESSION = SimpleNamespace(user_id=1)
 OWN_ID = "3cEYpjA9oz9GiPac4AsH4n"
@@ -435,3 +442,64 @@ class TestLinkPushesName:
 
         assert result.spotify_playlist_id is None
         spotify.update_playlist_details.assert_not_awaited()
+
+
+class TestReplacePodcasts:
+    """``PUT /playlists/{id}/podcasts`` saves the whole form at once (issue #441)."""
+
+    @staticmethod
+    async def _seed(db):
+        db.add_all(PlaylistPodcast(playlist_id=1, podcast_id=n, position=n) for n in (1, 2))
+        await db.commit()
+
+    @staticmethod
+    async def _save(db, items, shown=(1, 2)):
+        body = PlaylistPodcastsReplace(items=items, shown_podcast_ids=list(shown))
+        return await replace_playlist_podcasts(1, body, session=SESSION, db=db)
+
+    @pytest.mark.asyncio
+    async def test_adds_removes_reorders_and_overrides_together(self, db):
+        await self._seed(db)
+
+        result = await self._save(db, [{"podcast_id": 3, "episode_limit": 2}, {"podcast_id": 1, "pick_from": "oldest"}])
+
+        rows = [(i.id, i.position, i.override.episode_limit, i.override.pick_from) for i in result.items]
+        assert rows == [(3, 1, 2, None), (1, 2, None, PickFrom.OLDEST)]
+
+    @pytest.mark.asyncio
+    async def test_podcast_the_client_never_saw_is_kept_at_the_end(self, db):
+        """Issue #431: added from another device while the form was open."""
+        await self._seed(db)
+
+        result = await self._save(db, [{"podcast_id": 3}], shown=[1])
+
+        assert [i.id for i in result.items] == [3, 2]
+
+    @pytest.mark.asyncio
+    async def test_archived_and_unknown_podcasts_are_skipped(self, db):
+        await self._seed(db)
+        (await db.get(Podcast, 3)).is_archived = True
+        await db.commit()
+
+        result = await self._save(db, [{"podcast_id": 3}, {"podcast_id": 99}, {"podcast_id": 2}])
+
+        assert [(i.id, i.position) for i in result.items] == [(2, 1)]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("items", "status"),
+        [
+            ([{"podcast_id": 1}, {"podcast_id": 1}], 400),
+            ([{"podcast_id": 3, "pick_from": "random"}], 422),
+        ],
+        ids=["duplicate", "random-on-standard"],
+    )
+    async def test_a_refused_save_changes_nothing(self, db, items, status):
+        await self._seed(db)
+
+        with pytest.raises(HTTPException) as exc:
+            await self._save(db, items)
+
+        assert exc.value.status_code == status
+        rows = (await db.execute(select(PlaylistPodcast.podcast_id).order_by(PlaylistPodcast.position))).scalars().all()
+        assert rows == [1, 2]

@@ -14,32 +14,49 @@ import {
   useSyncPodcastsWithFeedback,
   useRunAllPlaylistsWithFeedback,
 } from '../hooks';
-import { LastRunTag, LoadingSpinner, SleepTag } from '../components';
+import { LastRunTag, LoadError, LoadingSpinner, SleepTag } from '../components';
 import { ruleSummary, spotifyPlaylistUrl } from '../utils/playlistLabels';
 
 const { Title, Text } = Typography;
 const { useBreakpoint } = Grid;
 
 export function Dashboard() {
-  const { data: podcasts, isLoading: podcastsLoading } = usePodcasts();
-  const { data: playlists, isLoading: playlistsLoading } = usePlaylists();
+  const podcastsQuery = usePodcasts();
+  const playlistsQuery = usePlaylists();
+  const { data: podcasts } = podcastsQuery;
+  const { data: playlists } = playlistsQuery;
   const { sync: handleSync, isPending: syncPending } = useSyncPodcastsWithFeedback();
   const { runAll: handleRunAll, isPending: runAllPending } = useRunAllPlaylistsWithFeedback();
   const screens = useBreakpoint();
   const isMobile = !screens.md;
 
-  if (podcastsLoading || playlistsLoading) {
+  if (podcastsQuery.isLoading || playlistsQuery.isLoading) {
     return <LoadingSpinner tip="Loading dashboard..." />;
   }
 
+  // Without both lists every figure below would be a 0 that isn't true.
+  if (!podcasts || !playlists) {
+    return (
+      <LoadError
+        title="Failed to load the dashboard"
+        error={podcastsQuery.error ?? playlistsQuery.error}
+        onRetry={() => {
+          if (!podcasts) void podcastsQuery.refetch();
+          if (!playlists) void playlistsQuery.refetch();
+        }}
+        retrying={podcastsQuery.isFetching || playlistsQuery.isFetching}
+      />
+    );
+  }
+
   // Calculate stats
-  const totalPodcasts = podcasts?.length || 0;
-  const assignedPodcasts = podcasts?.filter((p) => p.playlist_ids.length > 0).length || 0;
+  const totalPodcasts = podcasts.length;
+  const assignedPodcasts = podcasts.filter((p) => p.playlist_ids.length > 0).length;
   const unassignedPodcasts = totalPodcasts - assignedPodcasts;
 
   // Find last sync time
   const lastSyncedPodcast = podcasts
-    ?.filter((p) => p.last_synced_at)
+    .filter((p) => p.last_synced_at)
     .sort(
       (a, b) => new Date(b.last_synced_at!).getTime() - new Date(a.last_synced_at!).getTime()
     )[0];
@@ -121,7 +138,7 @@ export function Dashboard() {
           <Card styles={{ body: { padding: isMobile ? 16 : 24 } }}>
             <Statistic
               title="Managed Playlists"
-              value={playlists?.length || 0}
+              value={playlists.length}
               prefix={<UnorderedListOutlined />}
               valueStyle={{ fontSize: isMobile ? 28 : 24 }}
             />
@@ -148,7 +165,7 @@ export function Dashboard() {
       </Row>
 
       {/* Playlists Status */}
-      {playlists && playlists.length > 0 && (
+      {playlists.length > 0 && (
         <Card
           title="Playlist Status"
           style={{ marginTop: isMobile ? 16 : 24 }}

@@ -1,11 +1,23 @@
+import { lazy } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ConfigProvider, App as AntApp } from 'antd';
 import { AuthProvider, ThemeProvider, useTheme } from './context';
-import { MainLayout, ErrorBoundary } from './components';
-import { Login, Dashboard, Podcasts, Playlists, PlaylistDetail, Settings } from './pages';
+import { ErrorBoundary } from './components/common/ErrorBoundary';
+import { MainLayout } from './components/Layout';
+import { Login } from './pages/Login';
 import { lightTheme, darkTheme } from './theme/themeConfig';
 import './App.css';
+
+// Each page is its own chunk, so the login page doesn't download the tables,
+// drag and drop and time pickers. MainLayout shows the spinner meanwhile.
+const Dashboard = lazy(() => import('./pages/Dashboard').then((m) => ({ default: m.Dashboard })));
+const Podcasts = lazy(() => import('./pages/Podcasts').then((m) => ({ default: m.Podcasts })));
+const Playlists = lazy(() => import('./pages/Playlists').then((m) => ({ default: m.Playlists })));
+const PlaylistDetail = lazy(() =>
+  import('./pages/PlaylistDetail').then((m) => ({ default: m.PlaylistDetail }))
+);
+const Settings = lazy(() => import('./pages/Settings').then((m) => ({ default: m.Settings })));
 
 // Create React Query client
 const queryClient = new QueryClient({

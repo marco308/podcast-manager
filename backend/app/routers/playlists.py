@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.database import get_db
 from app.jobs import locks, manual_run
@@ -44,6 +45,7 @@ from app.schemas.playlist import (
     PlaylistPodcastListResponse,
     PlaylistPodcastReorder,
     PlaylistPodcastResponse,
+    PlaylistPodcastsReplace,
     PlaylistResponse,
     PlaylistUpdate,
     RunAcceptedResponse,
@@ -591,11 +593,15 @@ async def list_playlist_podcasts(
     are inherited and offer "reset to default".
     """
     playlist = await _get_owned_playlist(db, playlist_id, user_id)
+    return await _assignment_list(db, playlist)
 
+
+async def _assignment_list(db: AsyncSession, playlist: Playlist) -> PlaylistPodcastListResponse:
+    """The playlist's assignments as the API returns them, in order."""
     result = await db.execute(
         select(Podcast, PlaylistPodcast)
         .join(PlaylistPodcast, PlaylistPodcast.podcast_id == Podcast.id)
-        .where(PlaylistPodcast.playlist_id == playlist_id)
+        .where(PlaylistPodcast.playlist_id == playlist.id)
         .order_by(
             PlaylistPodcast.position.is_(None),
             PlaylistPodcast.position,
@@ -606,6 +612,81 @@ async def list_playlist_podcasts(
 
     items = [_build_assignment_response(playlist, podcast, assignment) for podcast, assignment in rows]
     return PlaylistPodcastListResponse(items=items, total=len(items))
+
+
+@router.put("/{playlist_id}/podcasts", response_model=PlaylistPodcastListResponse)
+async def replace_playlist_podcasts(
+    playlist_id: PlaylistId,
+    data: PlaylistPodcastsReplace,
+    session: Session = Depends(validate_csrf_token),
+    db: AsyncSession = Depends(get_db),
+) -> PlaylistPodcastListResponse:
+    """Save a playlist's podcasts, their order and their overrides in one go.
+
+    All or nothing. Saving the same edit through the add, remove, override and
+    reorder routes takes a request each, and one failing in the middle leaves
+    the playlist half edited (issue #441).
+
+    A listed podcast that has been archived or has left the library since the
+    client loaded it is skipped, as when adding.
+    """
+    playlist = await _get_owned_playlist(db, playlist_id, session.user_id)
+
+    wanted = {item.podcast_id: item for item in data.items}
+    if len(wanted) != len(data.items):
+        raise HTTPException(status_code=400, detail="Each podcast can only appear once in a playlist")
+    if playlist.kind != PlaylistKind.SLEEP.value and any(i.pick_from == PickFrom.RANDOM for i in data.items):
+        raise HTTPException(status_code=422, detail=_RANDOM_NEEDS_SLEEP)
+
+    result = await db.execute(
+        select(PlaylistPodcast)
+        .where(PlaylistPodcast.playlist_id == playlist_id)
+        .order_by(PlaylistPodcast.position.is_(None), PlaylistPodcast.position, PlaylistPodcast.id)
+    )
+    current = {assignment.podcast_id: assignment for assignment in result.scalars()}
+
+    shown = set(data.shown_podcast_ids)
+    unseen = [podcast_id for podcast_id in current if podcast_id not in wanted and podcast_id not in shown]
+    for podcast_id, assignment in current.items():
+        if podcast_id in shown and podcast_id not in wanted:
+            await db.delete(assignment)
+
+    new_ids = [podcast_id for podcast_id in wanted if podcast_id not in current]
+    known: set[int] = set()
+    if new_ids:
+        known_result = await db.execute(
+            select(Podcast.id).where(Podcast.id.in_(new_ids) & Podcast.is_archived.is_(False))
+        )
+        known = set(known_result.scalars())
+
+    position = 0
+    for podcast_id, item in wanted.items():
+        assignment = current.get(podcast_id)
+        if assignment is None:
+            if podcast_id not in known:
+                continue
+            assignment = PlaylistPodcast(playlist_id=playlist_id, podcast_id=podcast_id)
+            db.add(assignment)
+        position += 1
+        assignment.position = position
+        assignment.episode_limit = item.episode_limit
+        assignment.pick_from = item.pick_from.value if item.pick_from is not None else None
+    for podcast_id in unseen:
+        position += 1
+        current[podcast_id].position = position
+
+    try:
+        await db.commit()  # persist before the response is sent (see get_db)
+    except (IntegrityError, StaleDataError):
+        # Another request added or removed one of the same podcasts meanwhile.
+        await db.rollback()
+        logger.info(f"Saving the podcasts of playlist {playlist_id} lost a race with another change")
+        raise HTTPException(
+            status_code=409,
+            detail="This playlist's podcasts were changed at the same time. Please refresh and try again.",
+        ) from None
+
+    return await _assignment_list(db, playlist)
 
 
 @router.patch("/{playlist_id}/podcasts/{podcast_id}", response_model=PlaylistPodcastResponse)

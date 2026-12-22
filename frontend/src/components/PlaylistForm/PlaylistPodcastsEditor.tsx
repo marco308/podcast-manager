@@ -1,5 +1,5 @@
 import { createContext, useContext, useMemo } from 'react';
-import { Avatar, Button, InputNumber, Select, Space, Table, Tag, Tooltip, Typography } from 'antd';
+import { Button, InputNumber, Select, Space, Table, Tooltip, Typography } from 'antd';
 import type { TableProps } from 'antd';
 import { CloseOutlined, HolderOutlined } from '@ant-design/icons';
 import {
@@ -25,6 +25,7 @@ import { CSS } from '@dnd-kit/utilities';
 import type { PickFrom, PlaylistKind, Podcast } from '../../types';
 import { EPISODE_LIMIT_MAX } from '../../types';
 import { episodeLimitLabel, pickFromLabel } from '../../utils/playlistLabels';
+import { PodcastCell } from '../common/PodcastCell';
 
 const { Text } = Typography;
 
@@ -185,39 +186,7 @@ export function PlaylistPodcastsEditor({
     {
       title: 'Podcast',
       key: 'podcast',
-      render: (_, row) => (
-        <Space size={8}>
-          {row.image_url ? (
-            <Avatar
-              src={row.image_url}
-              size={32}
-              shape="square"
-              style={{ borderRadius: 6, flexShrink: 0 }}
-            >
-              {row.name[0]}
-            </Avatar>
-          ) : null}
-          <div style={{ minWidth: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Text ellipsis style={{ maxWidth: 220 }}>
-                {row.name}
-              </Text>
-              {row.is_sequential && (
-                <Tooltip title="Sequential: takes from the oldest unfinished episode unless overridden">
-                  <Tag color="blue" style={{ fontSize: 10, margin: 0 }}>
-                    SEQ
-                  </Tag>
-                </Tooltip>
-              )}
-            </div>
-            {row.publisher && (
-              <Text type="secondary" style={{ fontSize: 12 }} ellipsis>
-                {row.publisher}
-              </Text>
-            )}
-          </div>
-        </Space>
-      ),
+      render: (_, row) => <PodcastCell podcast={row} nameWidth={220} />,
     },
     {
       title: 'Episodes',

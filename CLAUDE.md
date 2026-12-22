@@ -150,7 +150,7 @@ ENCRYPTION_KEY=...   # python -c "from cryptography.fernet import Fernet; print(
 
 ## Testing
 
-Backend tests live in `backend/tests/` (`unit/`, `integration/`, and `test_playlist_builder.py`) and run with pytest — `uv sync --extra dev`, then `pytest tests` from `backend/`. `tests/conftest.py` injects dummy env vars, so no `.env` is needed. CI runs the suite plus ruff/ESLint/build checks on every PR. The frontend has no test suite beyond `npm run build`'s type-checking; the iOS `PodcastManagerTests` target has model-decoding, CSRF-retry and `DemoBackend` tests (`xcodebuild test`, not run in CI); the demo tests double as checks that the app mirrors backend validation.
+Backend tests live in `backend/tests/` (`unit/`, `integration/`, and `test_playlist_builder.py`) and run with pytest — `uv sync --extra dev`, then `pytest tests` from `backend/`. `tests/conftest.py` injects dummy env vars, so no `.env` is needed. CI runs the suite plus ruff/ESLint/build checks on every PR. The frontend has Vitest tests next to the code they cover (`npm test`); the iOS `PodcastManagerTests` target has model-decoding, CSRF-retry and `DemoBackend` tests (`xcodebuild test`, not run in CI); the demo tests double as checks that the app mirrors backend validation.
 
 ## iOS Companion App
 

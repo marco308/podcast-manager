@@ -259,6 +259,27 @@ class PlaylistPodcastReorder(BaseModel):
     podcast_ids: list[DbId] = Field(max_length=PODCAST_IDS_MAX_LENGTH)
 
 
+class AssignmentItem(BaseModel):
+    """One podcast in a full membership save, with its overrides (``null`` inherits)."""
+
+    podcast_id: DbId
+    episode_limit: int | None = Field(None, ge=0, le=EPISODE_LIMIT_MAX)
+    pick_from: PickFrom | None = None
+
+
+class PlaylistPodcastsReplace(BaseModel):
+    """Body for ``PUT /playlists/{id}/podcasts``: the whole membership, in order.
+
+    ``shown_podcast_ids`` is what the client had on screen when the edit began.
+    A podcast assigned now but in neither list arrived since then (another
+    device, say), so it is kept, after the listed ones, rather than taken for
+    one the user removed (issue #431).
+    """
+
+    items: list[AssignmentItem] = Field(max_length=PODCAST_IDS_MAX_LENGTH)
+    shown_podcast_ids: list[DbId] = Field(max_length=PODCAST_IDS_MAX_LENGTH)
+
+
 class SpotifyPlaylistOption(BaseModel):
     """A Spotify playlist the user owns, offered as a link target (issue #245)."""
 

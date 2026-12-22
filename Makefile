@@ -31,7 +31,7 @@ frontend-dev: ## Vite dev server
 	cd $(FRONTEND) && npm run dev
 
 frontend-check: ## Frontend lint, format check and type-checked build, as CI runs them
-	cd $(FRONTEND) && npm run lint && npm run format:check && npm run build
+	cd $(FRONTEND) && npm run lint && npm run format:check && npm test && npm run build
 
 ios-test: ## iOS unit tests on a simulator (set IOS_DEST to pick one)
 	cd ios/PodcastManager && xcodegen generate && xcodebuild test \

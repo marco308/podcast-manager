@@ -124,11 +124,12 @@ export interface AssignmentOverride {
   pick_from: PickFrom | null;
 }
 
-// Body for PATCH /playlists/{id}/podcasts/{podcast_id}. A field that is
-// present and null clears that override; an absent field is left alone.
-export interface AssignmentOverrideUpdate {
-  episode_limit?: number | null;
-  pick_from?: PickFrom | null;
+// Body for PUT /playlists/{id}/podcasts: every podcast in the playlist, in
+// order, with its overrides (null inherits). shown_podcast_ids is what the
+// editor opened with; the server keeps an assigned podcast that is in neither.
+export interface PlaylistPodcastsReplace {
+  items: { podcast_id: number; episode_limit: number | null; pick_from: PickFrom | null }[];
+  shown_podcast_ids: number[];
 }
 
 export interface PlaylistPodcast {

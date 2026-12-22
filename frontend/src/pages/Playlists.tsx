@@ -7,14 +7,12 @@ import {
   Space,
   Tag,
   Popconfirm,
-  Alert,
   Grid,
   Tooltip,
   Checkbox,
 } from 'antd';
 import {
   PlusOutlined,
-  PlayCircleOutlined,
   ThunderboltOutlined,
   DeleteOutlined,
   EditOutlined,
@@ -29,7 +27,14 @@ import {
   useRunPlaylistWithFeedback,
   useRunAllPlaylistsWithFeedback,
 } from '../hooks';
-import { LastRunTag, LoadingSpinner, PlaylistFormModal, SleepTag } from '../components';
+import {
+  LastRunTag,
+  LoadError,
+  LoadingSpinner,
+  PlaylistFormModal,
+  RunPlaylistButton,
+  SleepTag,
+} from '../components';
 import { getErrorMessage } from '../api';
 import { arrangementLabel, ruleSummary, spotifyPlaylistUrl } from '../utils/playlistLabels';
 import type { Playlist } from '../types';
@@ -39,7 +44,7 @@ const { useBreakpoint } = Grid;
 
 export function Playlists() {
   const { message } = App.useApp();
-  const { data: playlists, isLoading, error } = usePlaylists();
+  const { data: playlists, isLoading, isFetching, error, refetch } = usePlaylists();
   const deletePlaylist = useDeletePlaylist();
   const { run: handleRun, isRunning } = useRunPlaylistWithFeedback();
   const { runAll: handleRunAll, isPending: runAllPending } = useRunAllPlaylistsWithFeedback();
@@ -175,44 +180,13 @@ export function Playlists() {
       width: isMobile ? 100 : undefined,
       render: (_, record) => (
         <Space size={isMobile ? 4 : 8}>
-          {/* Disabled playlists are never written to on Spotify, manual runs
-              included (issue #239) — the backend refuses them with a 409.
-              The span is the tooltip's trigger: antd 6 no longer wraps a
-              disabled child, and a disabled <button> fires no mouse events.
-              When it is disabled the span is focusable and carries the
-              explanation, and the tooltip opens on focus too, so the reason
-              reaches keyboard and screen-reader users as well as hover. */}
-          <Tooltip
-            title={record.is_enabled ? 'Run playlist' : 'Disabled — enable it to run it'}
-            trigger={['hover', 'focus']}
-          >
-            <span
-              style={{
-                display: 'inline-block',
-                cursor: record.is_enabled ? undefined : 'not-allowed',
-              }}
-              tabIndex={record.is_enabled ? undefined : 0}
-              role={record.is_enabled ? undefined : 'button'}
-              aria-disabled={record.is_enabled ? undefined : true}
-              aria-label={
-                record.is_enabled
-                  ? undefined
-                  : `Run ${record.name}: unavailable, this playlist is disabled`
-              }
-            >
-              <Button
-                size="small"
-                icon={<PlayCircleOutlined />}
-                onClick={() => handleRun(record.id)}
-                loading={isRunning(record.id)}
-                disabled={!record.is_enabled}
-                style={record.is_enabled ? undefined : { pointerEvents: 'none' }}
-                aria-hidden={record.is_enabled ? undefined : true}
-              >
-                {!isMobile && 'Run'}
-              </Button>
-            </span>
-          </Tooltip>
+          <RunPlaylistButton
+            playlist={record}
+            onRun={(playlistId) => void handleRun(playlistId)}
+            running={isRunning(record.id)}
+            size="small"
+            iconOnly={isMobile}
+          />
           <Tooltip title="Edit">
             <Button
               size="small"
@@ -260,13 +234,14 @@ export function Playlists() {
     return <LoadingSpinner tip="Loading playlists..." />;
   }
 
-  if (error) {
+  // A failed refresh keeps showing the list that did load.
+  if (error && !playlists) {
     return (
-      <Alert
-        type="error"
-        message="Failed to load playlists"
-        description="Please try refreshing the page."
-        showIcon
+      <LoadError
+        title="Failed to load playlists"
+        error={error}
+        onRetry={() => void refetch()}
+        retrying={isFetching}
       />
     );
   }

@@ -1,8 +1,6 @@
 import { useState } from 'react';
 import {
   Alert,
-  App,
-  Button,
   Divider,
   Form,
   Input,
@@ -15,116 +13,31 @@ import {
   Typography,
 } from 'antd';
 import { ExportOutlined } from '@ant-design/icons';
-import {
-  useAddPodcastsToPlaylist,
-  useCreatePlaylist,
-  usePlaylistPodcasts,
-  usePodcasts,
-  useRemovePodcastFromPlaylist,
-  useReorderPlaylistPodcasts,
-  useSpotifyPlaylists,
-  useUpdatePlaylist,
-  useUpdatePlaylistPodcast,
-} from '../../hooks';
+import { usePlaylistPodcasts, usePodcasts, useSpotifyPlaylists } from '../../hooks';
 import type {
   Arrangement,
   DateDirection,
   PickFrom,
   Playlist,
-  PlaylistCreate,
   PlaylistKind,
-  PlaylistPodcast,
-  PlaylistUpdate,
   Podcast,
 } from '../../types';
-import { isAxiosError } from 'axios';
 import { getErrorMessage } from '../../api';
 import { EPISODE_LIMIT_MAX } from '../../types';
 import { spotifyPlaylistUrl } from '../../utils/playlistLabels';
+import { LoadError } from '../common/LoadError';
+import {
+  modeToLimit,
+  rowsFor,
+  SLEEP_PRESET,
+  valuesFor,
+  type EpisodeLimitMode,
+  type PlaylistFormValues,
+} from './formValues';
 import { PlaylistPodcastsEditor, type EditorRow } from './PlaylistPodcastsEditor';
-import { diffAssignments } from './assignmentDiff';
+import { useSavePlaylist } from './useSavePlaylist';
 
 const { Text } = Typography;
-
-// Save failures whose server message is worth showing verbatim.
-const EXPLAINED_SAVE_ERRORS = [400, 409, 502];
-
-// The form keeps the episode limit as a mode plus an optional custom count so
-// the Select can offer "All / Latest only / Up to…" while the API sees a single
-// integer (0 = all, 1 = latest, n = up to n).
-type EpisodeLimitMode = 'all' | 'latest' | 'custom';
-
-interface PlaylistFormValues {
-  name: string;
-  kind: PlaylistKind;
-  spotify_playlist_id?: string | null;
-  arrangement: Arrangement;
-  date_direction: DateDirection;
-  episode_limit_mode: EpisodeLimitMode;
-  custom_episode_limit?: number;
-  default_pick_from: PickFrom;
-  is_enabled: boolean;
-}
-
-function limitToMode(limit: number): EpisodeLimitMode {
-  if (limit === 0) return 'all';
-  if (limit === 1) return 'latest';
-  return 'custom';
-}
-
-function modeToLimit(mode: EpisodeLimitMode, custom: number | undefined): number {
-  if (mode === 'all') return 0;
-  if (mode === 'latest') return 1;
-  return custom ?? 2;
-}
-
-// What choosing Sleep presets (the server's sleep defaults,
-// docs/design/sleep-playlists.md). The user can still change any of them.
-const SLEEP_PRESET: Partial<PlaylistFormValues> = {
-  arrangement: 'shuffle',
-  default_pick_from: 'random',
-  episode_limit_mode: 'custom',
-  custom_episode_limit: 10,
-};
-
-const NEW_PLAYLIST_VALUES: PlaylistFormValues = {
-  name: '',
-  kind: 'standard',
-  arrangement: 'by_position',
-  date_direction: 'oldest_first',
-  episode_limit_mode: 'all',
-  custom_episode_limit: undefined,
-  default_pick_from: 'newest',
-  is_enabled: true,
-};
-
-function valuesFor(playlist: Playlist | null): PlaylistFormValues {
-  if (!playlist) return NEW_PLAYLIST_VALUES;
-  const mode = limitToMode(playlist.default_episode_limit);
-  return {
-    name: playlist.name,
-    kind: playlist.kind ?? 'standard',
-    spotify_playlist_id: playlist.spotify_playlist_id ?? undefined,
-    arrangement: playlist.arrangement,
-    date_direction: playlist.date_direction,
-    episode_limit_mode: mode,
-    custom_episode_limit: mode === 'custom' ? playlist.default_episode_limit : undefined,
-    default_pick_from: playlist.default_pick_from,
-    is_enabled: playlist.is_enabled,
-  };
-}
-
-function rowsFor(members: PlaylistPodcast[]): EditorRow[] {
-  return members.map((m) => ({
-    id: m.id,
-    name: m.name,
-    publisher: m.publisher,
-    image_url: m.image_url,
-    is_sequential: m.is_sequential,
-    episode_limit: m.override.episode_limit,
-    pick_from: m.override.pick_from,
-  }));
-}
 
 // Membership is edited as a draft and batched with the settings on Save, so
 // reordering and per-row edits don't fire a request per click. The draft
@@ -190,13 +103,7 @@ export function PlaylistFormModal(props: PlaylistFormModalProps) {
 }
 
 function PlaylistFormModalContent({ open, playlist, onClose, onSaved }: PlaylistFormModalProps) {
-  const { message } = App.useApp();
-  const createPlaylist = useCreatePlaylist();
-  const updatePlaylist = useUpdatePlaylist();
-  const addPodcasts = useAddPodcastsToPlaylist();
-  const removePodcast = useRemovePodcastFromPlaylist();
-  const updateOverride = useUpdatePlaylistPodcast();
-  const reorderPodcasts = useReorderPlaylistPodcasts();
+  const { save, saving } = useSavePlaylist(playlist);
   const { data: allPodcasts } = usePodcasts();
   const spotifyPlaylists = useSpotifyPlaylists(open);
   // Current members, only needed when editing, and always re-read on open:
@@ -260,100 +167,15 @@ function PlaylistFormModalContent({ open, playlist, onClose, onSaved }: Playlist
       return;
     }
 
-    const shared = {
-      name: values.name,
-      kind: values.kind,
-      // null, not undefined: the server reads a present-and-null as "unlink"
-      // and an absent field as "leave the link alone".
-      spotify_playlist_id: values.spotify_playlist_id ?? null,
-      is_enabled: values.is_enabled,
-      default_episode_limit: modeToLimit(values.episode_limit_mode, values.custom_episode_limit),
-      default_pick_from:
-        values.kind !== 'sleep' && values.default_pick_from === 'random'
-          ? 'newest'
-          : values.default_pick_from,
-      arrangement: values.arrangement,
-      date_direction: values.date_direction,
-    };
-
-    let saved: Playlist;
-    try {
-      if (playlist) {
-        const updateData: PlaylistUpdate = shared;
-        saved = await updatePlaylist.mutateAsync({ id: playlist.id, data: updateData });
-      } else {
-        const createData: PlaylistCreate = shared;
-        saved = await createPlaylist.mutateAsync(createData);
-      }
-    } catch (err: unknown) {
-      // The server says what it refused: a rename Spotify rejected (502,
-      // nothing saved), or a Spotify link that isn't yours (400) or is
-      // already linked elsewhere (409, issue #245). Surface those; anything
-      // else stays generic.
-      const status = isAxiosError(err) ? err.response?.status : undefined;
-      message.error(
-        status !== undefined && EXPLAINED_SAVE_ERRORS.includes(status)
-          ? getErrorMessage(err)
-          : 'Failed to save playlist'
-      );
-      return;
-    }
-
-    // Membership is applied after the settings save so a brand-new playlist
-    // has an id to add to. A failure here leaves the settings saved and says
-    // so, rather than reporting the whole save as failed.
-    const { rows, toAdd, toRemove, toPatch, orderChanged } = diffAssignments(
-      initialRows,
-      draft ?? initialRows,
-      values.kind
-    );
-
-    try {
-      if (toAdd.length > 0) {
-        await addPodcasts.mutateAsync({
-          playlistId: saved.id,
-          podcastIds: toAdd.map((r) => r.id),
-        });
-      }
-      await Promise.all(
-        toRemove.map((r) => removePodcast.mutateAsync({ playlistId: saved.id, podcastId: r.id }))
-      );
-      await Promise.all(
-        toPatch.map((r) =>
-          updateOverride.mutateAsync({
-            playlistId: saved.id,
-            podcastId: r.id,
-            data: { episode_limit: r.episode_limit, pick_from: r.pick_from },
-          })
-        )
-      );
-      if (orderChanged && rows.length > 0) {
-        await reorderPodcasts.mutateAsync({
-          playlistId: saved.id,
-          podcastIds: rows.map((r) => r.id),
-        });
-      }
-    } catch {
-      message.warning(
-        `Playlist ${playlist ? 'updated' : 'created'}, but some podcast changes failed. Check the playlist page.`
-      );
-      onSaved?.(saved);
-      handleClose();
-      return;
-    }
-
-    message.success(playlist ? 'Playlist updated' : 'Playlist created');
+    const saved = await save({
+      values,
+      shownRows: initialRows,
+      draftRows: draft ?? initialRows,
+    });
+    if (!saved) return;
     onSaved?.(saved);
     handleClose();
   };
-
-  const saving =
-    createPlaylist.isPending ||
-    updatePlaylist.isPending ||
-    addPodcasts.isPending ||
-    removePodcast.isPending ||
-    updateOverride.isPending ||
-    reorderPodcasts.isPending;
 
   return (
     <Modal
@@ -369,17 +191,12 @@ function PlaylistFormModalContent({ open, playlist, onClose, onSaved }: Playlist
       destroyOnHidden
     >
       {!membersReady && membersError ? (
-        <Alert
-          type="error"
-          showIcon
+        <LoadError
           style={{ marginTop: 16 }}
-          message="Couldn't load this playlist's podcasts"
-          description={getErrorMessage(membersError)}
-          action={
-            <Button size="small" onClick={() => refetchMembers()} loading={membersFetching}>
-              Retry
-            </Button>
-          }
+          title="Couldn't load this playlist's podcasts"
+          error={membersError}
+          onRetry={() => void refetchMembers()}
+          retrying={membersFetching}
         />
       ) : !membersReady ? (
         <div style={{ textAlign: 'center', padding: 32 }}>

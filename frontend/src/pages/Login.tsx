@@ -2,7 +2,7 @@ import { Alert, Button, Card, Typography, Space } from 'antd';
 import { SpotifyOutlined } from '@ant-design/icons';
 import { Navigate, useSearchParams } from 'react-router';
 import { useAuth } from '../hooks';
-import { LoadingSpinner } from '../components';
+import { LoadingSpinner } from '../components/common/LoadingSpinner';
 
 const { Title, Text } = Typography;
 
