@@ -115,6 +115,7 @@ struct PlaylistFormSheet: View {
             Picker("Kind", selection: Binding(get: { draft.kind }, set: { setKind($0) })) {
                 Text("Standard").tag(PlaylistKind.standard)
                 Label("Sleep", systemImage: "moon.fill").tag(PlaylistKind.sleep)
+                unknownOption(original.kind)
             }
             .pickerStyle(.segmented)
         } header: {
@@ -159,14 +160,16 @@ struct PlaylistFormSheet: View {
     private var arrangementSection: some View {
         Section {
             Picker("Arrangement", selection: $draft.arrangement) {
-                Text("In podcast order").tag("by_position")
-                Text("By release date").tag("by_date")
-                Text("Shuffled").tag("shuffle")
+                Text("In podcast order").tag(Arrangement.byPosition)
+                Text("By release date").tag(Arrangement.byDate)
+                Text("Shuffled").tag(Arrangement.shuffle)
+                unknownOption(original.arrangement)
             }
-            if draft.arrangement == "by_date" {
+            if draft.arrangement == .byDate {
                 Picker("Direction", selection: $draft.dateDirection) {
-                    Text("Newest first").tag("newest_first")
-                    Text("Oldest first").tag("oldest_first")
+                    Text("Newest first").tag(DateDirection.newestFirst)
+                    Text("Oldest first").tag(DateDirection.oldestFirst)
+                    unknownOption(original.dateDirection)
                 }
             }
         } footer: {
@@ -196,12 +199,13 @@ struct PlaylistFormSheet: View {
     private var takeFromSection: some View {
         Section {
             Picker("Take from", selection: $draft.defaultPickFrom) {
-                Text("Newest").tag("newest")
-                Text("Oldest").tag("oldest")
+                Text("Newest").tag(PickFrom.newest)
+                Text("Oldest").tag(PickFrom.oldest)
                 // Only a sleep playlist accepts a random pick (the server 422s it elsewhere).
-                if draft.isSleep {
-                    Text("Random").tag("random")
+                if draft.isSleep || draft.defaultPickFrom == .random {
+                    Text("Random").tag(PickFrom.random)
                 }
+                unknownOption(original.defaultPickFrom)
             }
         } footer: {
             Text(draft.isSleep
@@ -252,11 +256,20 @@ struct PlaylistFormSheet: View {
         }
     }
 
+    /// A picker row for a value set by a newer client, so it shows as what it
+    /// is and survives saving the rest of the form (issue #445).
+    @ViewBuilder
+    private func unknownOption<Value: OpenStringEnum>(_ value: Value) -> some View {
+        if !Value.known.contains(value) {
+            Text(value.label.capitalized).tag(value)
+        }
+    }
+
     // MARK: - State
 
     /// Kind changes carry presets (see `PlaylistDraft.setKind`); the episode
     /// limit lives in `limitChoice` / `customLimit` here, so mirror it.
-    private func setKind(_ kind: String) {
+    private func setKind(_ kind: PlaylistKind) {
         draft.setKind(kind)
         if draft.isSleep {
             limitChoice = .custom

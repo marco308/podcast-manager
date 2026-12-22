@@ -16,7 +16,9 @@ enum KeychainService {
     /// - Returns: `true` on success. The status used to be discarded, so a
     ///   failed write left the app looking signed in while holding no
     ///   credentials — every request then failed and the next launch silently
-    ///   signed the user out (issue #163).
+    ///   signed the user out (issue #163). On `false` the old value is still
+    ///   there: deleting it before adding the new one lost both when the add
+    ///   failed (issue #440).
     @discardableResult
     static func save(_ value: String, for key: Key) -> Bool {
         let data = Data(value.utf8)
@@ -26,16 +28,17 @@ enum KeychainService {
             kSecAttrAccount as String: key.rawValue,
         ]
 
-        // Delete existing item first
-        SecItemDelete(query as CFDictionary)
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            // Only accessible while the device is unlocked, and never sync to iCloud
+            // Keychain / follow a device restore. Tokens stay pinned to this install.
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+        ]
 
-        var addQuery = query
-        addQuery[kSecValueData as String] = data
-        // Only accessible while the device is unlocked, and never sync to iCloud
-        // Keychain / follow a device restore. Tokens stay pinned to this install.
-        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-
-        let status = SecItemAdd(addQuery as CFDictionary, nil)
+        var status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            status = SecItemAdd(query.merging(attributes) { _, new in new } as CFDictionary, nil)
+        }
         if status != errSecSuccess {
             print("Keychain write failed for \(key.rawValue): OSStatus \(status)")
             return false

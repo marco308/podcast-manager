@@ -87,11 +87,14 @@ class AuthService {
                 // the code out of the URL and trade it for real credentials
                 // via POST /api/auth/mobile-exchange — credentials then arrive
                 // in the JSON body, never in a URL or device log.
-                guard let callbackURL,
-                      let components = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false),
-                      let code = components.queryItems?.first(where: { $0.name == "code" })?.value
-                else {
-                    self.error = "Failed to get exchange code from login"
+                let code: String
+                switch LoginCallback(url: callbackURL) {
+                case .code(let value):
+                    code = value
+                case .cancelled:
+                    return
+                case .failed(let message):
+                    self.error = message
                     return
                 }
 
@@ -199,6 +202,43 @@ class AuthService {
         isAuthenticated = false
         currentUser = nil
     }
+}
+
+/// What the server's sign-in redirect says:
+/// `podcastmanager://auth/callback?code=…`, or `?error=…` when it failed.
+enum LoginCallback: Equatable {
+    case code(String)
+    /// The user cancelled on Spotify's page; like closing the sheet, that
+    /// needs no message.
+    case cancelled
+    case failed(String)
+
+    /// Any app or web page can open the callback URL, so its text is never
+    /// shown: known error codes pick one of our own messages, and anything
+    /// else gets the generic one.
+    init(url: URL?) {
+        let items = url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?.queryItems ?? []
+        func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
+
+        switch value("error") {
+        case nil:
+            if let code = value("code"), !code.isEmpty {
+                self = .code(code)
+            } else {
+                self = .failed(Self.genericFailure)
+            }
+        case "access_denied":
+            self = .cancelled
+        case "login_expired":
+            self = .failed("The sign-in took too long. Please try again.")
+        case "registration_closed", "not_owner":
+            self = .failed("This server belongs to another Spotify account. Sign in with that account, or use your own server.")
+        default:
+            self = .failed(Self.genericFailure)
+        }
+    }
+
+    private static let genericFailure = "Sign-in failed. Please try again."
 }
 
 /// A PKCE verifier and its S256 challenge (RFC 7636).

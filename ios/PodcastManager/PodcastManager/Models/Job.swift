@@ -84,3 +84,27 @@ struct UpdateScheduleResponse: Codable {
     let message: String
     let nextRun: String
 }
+
+/// `202` from a run endpoint asked to `respond-async`: poll `runId`.
+struct RunAccepted: Decodable {
+    let runId: Int
+}
+
+/// The parts of `GET /api/jobs/runs/{id}` needed to wait for a manual run
+/// (issue #439).
+struct JobRun: Decodable {
+    let id: Int
+    /// "running" until the run has ended, then "success" or "failed".
+    let status: String
+    let failureCode: String?
+    /// What the synchronous endpoints answer with; only set once a run ended
+    /// normally, so an interrupted one has neither.
+    let message: String?
+    let results: [PlaylistRunResult]?
+
+    /// The stored Spotify sign-in can't be read, or Spotify has expired it.
+    /// Only signing in again fixes either.
+    var needsSignIn: Bool {
+        failureCode == "credentials_unreadable" || failureCode == "signin_expired"
+    }
+}

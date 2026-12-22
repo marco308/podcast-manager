@@ -8,7 +8,7 @@ A native SwiftUI companion to the Podcast Manager web app. It connects to your o
 - run a playlist now
 - view the background jobs and change the daily schedule
 
-Unfollowing a podcast is left to Spotify or the web app.
+Unfollowing a podcast is left to Spotify or the web app. Archiving podcasts and the Run History list are only in the web app.
 
 The app isn't distributed on the App Store, so you build it yourself.
 
@@ -48,10 +48,10 @@ No server yet? Tap **Try the demo** on the login screen to use the app with a ma
 
 ```bash
 cd ios/PodcastManager
-xcodebuild test -scheme PodcastManager -destination 'platform=iOS Simulator,name=iPhone 16'
+xcodebuild test -scheme PodcastManager -destination 'platform=iOS Simulator,name=iPhone 17'
 ```
 
-These cover model decoding, CSRF retry and the demo backend, and aren't run in CI.
+These cover model decoding, CSRF retry, playlist runs, sign-in errors, the Keychain and the demo backend. CI runs them for changes under `ios/` (`.github/workflows/ios.yml`).
 
 ## For contributors
 

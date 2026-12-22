@@ -66,6 +66,12 @@ struct SettingsScreen: View {
                         }
                         .padding(.vertical, 4)
                     } else {
+                        // A failed reload keeps the jobs already listed (issue #440).
+                        if let jobsError {
+                            Label(jobsError, systemImage: "exclamationmark.triangle")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                         ForEach(jobs) { job in
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack {
@@ -214,7 +220,7 @@ struct SettingsScreen: View {
                     HStack {
                         Text("Version")
                         Spacer()
-                        Text(appVersion)
+                        Text(AppVersion.label)
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -285,14 +291,6 @@ struct SettingsScreen: View {
         return ServerConfig.baseURL?.absoluteString ?? "Not configured"
     }
 
-    /// "1.0 (6)", read from the bundle so it can't drift from the build.
-    private var appVersion: String {
-        let info = Bundle.main.infoDictionary
-        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
-        let build = info?["CFBundleVersion"] as? String ?? "?"
-        return "\(version) (\(build))"
-    }
-
     private func deleteAccount() async {
         isDeletingAccount = true
         defer { isDeletingAccount = false }
@@ -318,6 +316,7 @@ struct SettingsScreen: View {
                 if !dates.isEmpty { scheduleDates = dates }
             }
         } catch {
+            guard !error.isCancellation else { return }
             jobsError = "Couldn't load jobs: \(error.localizedDescription)"
         }
     }
