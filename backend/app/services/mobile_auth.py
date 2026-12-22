@@ -16,9 +16,9 @@ those two minutes can redeem it. So the app binds it PKCE-style (issue #307).
 It sends ``code_challenge = BASE64URL(SHA256(code_verifier))`` to
 ``/api/auth/login``, the challenge is stored with the pending exchange, and
 the code is only redeemable together with the verifier, which never leaves
-the app until the exchange itself. Installed builds that predate this send
-no challenge and their codes stay redeemable without a verifier; drop that
-once those builds are gone.
+the app until the exchange itself. iOS build 12 and older send no challenge,
+and their codes stay redeemable without a verifier; docs/old-app-versions.md
+says when that can go.
 
 Storage is in-process: single backend replica, tight TTL, a restart just
 forces a retry. Move to Redis if the stack ever grows past one replica.

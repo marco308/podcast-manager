@@ -240,13 +240,13 @@ async def test_manual_run_takes_same_lock():
     we care about. (Calling the limiter-decorated function would
     demand a real ``starlette.requests.Request``.)
     """
-    from app.routers import playlists as playlists_router
+    from app.routers import playlist_runs as playlist_runs_router
 
     # The @limiter.limit decorator wraps the original handler; unwrap.
     handler = getattr(
-        playlists_router.run_all_playlist_updates,
+        playlist_runs_router.run_all_playlist_updates,
         "__wrapped__",
-        playlists_router.run_all_playlist_updates,
+        playlist_runs_router.run_all_playlist_updates,
     )
 
     events: list[str] = []
@@ -280,7 +280,7 @@ async def test_manual_run_takes_same_lock():
         return []
 
     with patch(
-        "app.routers.playlists.PlaylistBuilder.update_all_playlists",
+        "app.routers.playlist_runs.PlaylistBuilder.update_all_playlists",
         _fake_update_all,
     ):
         cleanup_task = asyncio.create_task(fake_cleanup_holding_lock())
@@ -314,12 +314,12 @@ async def test_manual_run_returns_409_when_lock_is_held_too_long():
     """
     from fastapi import HTTPException
 
-    from app.routers import playlists as playlists_router
+    from app.routers import playlist_runs as playlist_runs_router
 
     handler = getattr(
-        playlists_router.run_all_playlist_updates,
+        playlist_runs_router.run_all_playlist_updates,
         "__wrapped__",
-        playlists_router.run_all_playlist_updates,
+        playlist_runs_router.run_all_playlist_updates,
     )
 
     user = MagicMock()
@@ -354,8 +354,8 @@ async def test_manual_run_returns_409_when_lock_is_held_too_long():
     assert locks.playlist_write_lock.locked()
 
     with (
-        patch("app.routers.playlists.PlaylistBuilder.update_all_playlists", _fake_update_all),
-        patch("app.routers.playlists.WRITE_LOCK_WAIT_SECONDS", 0.05),
+        patch("app.routers.playlist_runs.PlaylistBuilder.update_all_playlists", _fake_update_all),
+        patch("app.routers._deps.WRITE_LOCK_WAIT_SECONDS", 0.05),
         pytest.raises(HTTPException) as exc_info,
     ):
         await handler(

@@ -44,6 +44,7 @@ from app.routers._deps import ReauthRequired, reauth_required_handler, spotify_c
 from app.routers.podcasts import sync_podcasts, unfollow_podcast
 from app.services import token_manager as token_manager_module
 from app.services.encryption import TokenDecryptionError
+from app.services.episode_fetch import EpisodeFetchError
 from app.services.session import hash_session_id
 from app.services.spotify import SpotifyService
 from app.services.token_manager import TokenManager
@@ -341,7 +342,7 @@ async def test_unfollow_recovers_from_401(maker, monkeypatch):
     tm = _wire_spotify(monkeypatch, _expired_old_token(lambda _r: httpx.Response(200)))
 
     async with maker() as db:
-        await unfollow_podcast(podcast_id="1", session=SESSION, db=db)
+        await unfollow_podcast(podcast_id=1, session=SESSION, db=db)
         remaining = (await db.execute(select(Podcast))).scalars().all()
 
     assert remaining == []
@@ -355,7 +356,7 @@ async def test_unfollow_spotify_failure_is_502_and_keeps_podcast(maker, monkeypa
 
     async with maker() as db:
         with pytest.raises(HTTPException) as exc_info:
-            await unfollow_podcast(podcast_id="1", session=SESSION, db=db)
+            await unfollow_podcast(podcast_id=1, session=SESSION, db=db)
         await db.rollback()
         remaining = (await db.execute(select(Podcast))).scalars().all()
 
@@ -499,8 +500,8 @@ async def test_rename_with_unreadable_refresh_token_signs_out_rather_than_502(ma
 async def test_manual_run_with_unreadable_credentials_signs_out(maker, monkeypatch):
     """A run's builder reports the failure as a result; the route signs out."""
     from app.models import Playlist
-    from app.routers import playlists as playlists_module
-    from app.services.playlist_builder import EpisodeFetchError, PlaylistUpdateResult
+    from app.routers import playlist_runs as playlist_runs_module
+    from app.services.playlist_builder import PlaylistUpdateResult
 
     await _seed(maker, *_two_sessions(), Playlist(user_id=1, name="P", spotify_playlist_id="sp1"))
     monkeypatch.setattr(locks, "playlist_write_lock", asyncio.Lock())
@@ -514,11 +515,11 @@ async def test_manual_run_with_unreadable_credentials_signs_out(maker, monkeypat
             playlist_id=1, playlist_name="P", success=False, episode_count=0, error=str(failure), exception=failure
         )
     )
-    monkeypatch.setattr(playlists_module, "PlaylistBuilder", MagicMock(return_value=builder))
+    monkeypatch.setattr(playlist_runs_module, "PlaylistBuilder", MagicMock(return_value=builder))
 
     async with maker() as db:
         with pytest.raises(ReauthRequired):
-            await playlists_module.run_playlist_update(request=MagicMock(), playlist_id=1, session=SESSION, db=db)
+            await playlist_runs_module.run_playlist_update(request=MagicMock(), playlist_id=1, session=SESSION, db=db)
 
     assert await _sessions_left(maker) == []
 

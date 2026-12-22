@@ -13,6 +13,7 @@ from app.database import get_db
 from app.jobs.scheduler import MAX_PLAYLIST_UPDATE_TIMES, get_job_status, reschedule_playlist_update
 from app.models.session import Session
 from app.models.sync_log import SyncLog
+from app.observability import log_old_client
 from app.rate_limit import limiter
 from app.routers.auth import get_current_user_id, validate_csrf_token
 from app.schemas.playlist import DB_ID_MAX, RunAllPlaylistResult
@@ -44,7 +45,7 @@ class JobStatus(BaseModel):
     last_run_status: str | None
     type: str
     is_configurable: bool
-    # First run time only, for installed iOS builds that know just one.
+    # First run time only, for iOS build 7 and older (docs/old-app-versions.md).
     schedule: ScheduleTime | None = None
     schedule_times: list[ScheduleTime] | None = None
     schedule_timezone: str | None = None
@@ -155,8 +156,8 @@ async def jobs_status(user_id: int = Depends(get_current_user_id)) -> dict:
 
 class UpdateScheduleRequest(BaseModel):
     """Either ``times`` (1 to MAX_PLAYLIST_UPDATE_TIMES run times) or the
-    single ``hour`` + ``minute`` that installed iOS builds still send.
-    ``times`` wins when both are present."""
+    single ``hour`` + ``minute`` that iOS build 7 and older send
+    (docs/old-app-versions.md). ``times`` wins when both are present."""
 
     times: list[ScheduleTime] | None = Field(default=None, min_length=1, max_length=MAX_PLAYLIST_UPDATE_TIMES)
     hour: int | None = Field(default=None, ge=0, le=23)
@@ -187,6 +188,8 @@ async def update_schedule(
     other mutating endpoint — it previously only checked the session cookie
     (issue #147).
     """
+    if schedule.times is None:
+        log_old_client("single_run_time")
     next_run = await reschedule_playlist_update(schedule.as_tuples())
     if next_run is None:
         # The job exists but has no next run — it was paused rather than

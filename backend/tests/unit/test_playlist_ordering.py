@@ -13,7 +13,7 @@ import random
 
 from app.models.playlist import Arrangement, DateDirection, PickFrom
 from app.services.assignment_rules import ResolvedRule
-from app.services.playlist_builder import Episode, PlaylistBuilder, ShowContribution
+from app.services.playlist_ordering import Episode, ShowContribution, assemble, sort_within_show
 
 BY_POSITION = Arrangement.BY_POSITION.value
 BY_DATE = Arrangement.BY_DATE.value
@@ -60,7 +60,7 @@ NEWS = [
 
 class TestByPosition:
     def test_groups_are_concatenated_in_the_order_given(self):
-        result = PlaylistBuilder.assemble(
+        result = assemble(
             [_contribution("news", reversed(NEWS)), _contribution("seq", STORY, PickFrom.OLDEST)],
             BY_POSITION,
             OLDEST_FIRST,
@@ -69,14 +69,12 @@ class TestByPosition:
 
     def test_date_direction_is_ignored(self):
         groups = [_contribution("news", NEWS), _contribution("seq", STORY)]
-        assert PlaylistBuilder.assemble(groups, BY_POSITION, NEWEST_FIRST) == PlaylistBuilder.assemble(
-            groups, BY_POSITION, OLDEST_FIRST
-        )
+        assert assemble(groups, BY_POSITION, NEWEST_FIRST) == assemble(groups, BY_POSITION, OLDEST_FIRST)
 
 
 class TestByDateNewestFirst:
     def test_oldest_show_keeps_its_slots_but_plays_oldest_first(self):
-        result = PlaylistBuilder.assemble(
+        result = assemble(
             [_contribution("seq", STORY, PickFrom.OLDEST), _contribution("news", NEWS)],
             BY_DATE,
             NEWEST_FIRST,
@@ -86,7 +84,7 @@ class TestByDateNewestFirst:
         assert _names(result) == ["story1", "chat2", "story2", "chat1", "story3"]
 
     def test_interleaving_is_preserved(self):
-        result = PlaylistBuilder.assemble(
+        result = assemble(
             [_contribution("seq", STORY, PickFrom.OLDEST), _contribution("news", NEWS)],
             BY_DATE,
             NEWEST_FIRST,
@@ -94,7 +92,7 @@ class TestByDateNewestFirst:
         assert [e.show_id for e in result] == ["seq", "news", "seq", "news", "seq"]
 
     def test_newest_shows_follow_the_playlist_direction(self):
-        result = PlaylistBuilder.assemble(
+        result = assemble(
             [_contribution("seq", STORY), _contribution("news", NEWS)],
             BY_DATE,
             NEWEST_FIRST,
@@ -102,7 +100,7 @@ class TestByDateNewestFirst:
         assert _names(result) == ["story3", "chat2", "story2", "chat1", "story1"]
 
     def test_single_episode_oldest_show_needs_no_refill(self):
-        result = PlaylistBuilder.assemble(
+        result = assemble(
             [_contribution("seq", STORY[:1], PickFrom.OLDEST), _contribution("news", NEWS)],
             BY_DATE,
             NEWEST_FIRST,
@@ -112,7 +110,7 @@ class TestByDateNewestFirst:
 
 class TestByDateOldestFirst:
     def test_plain_ascending_merge(self):
-        result = PlaylistBuilder.assemble(
+        result = assemble(
             [_contribution("seq", STORY, PickFrom.OLDEST), _contribution("news", NEWS)],
             BY_DATE,
             OLDEST_FIRST,
@@ -121,7 +119,7 @@ class TestByDateOldestFirst:
 
     def test_newest_preference_does_not_reverse_a_show(self):
         """``newest`` is a preference the playlist direction may override."""
-        result = PlaylistBuilder.assemble(
+        result = assemble(
             [_contribution("seq", STORY), _contribution("news", NEWS)],
             BY_DATE,
             OLDEST_FIRST,
@@ -137,7 +135,7 @@ class TestShuffle:
     ]
 
     def _shuffled(self, seed):
-        return PlaylistBuilder.assemble(self.GROUPS, SHUFFLE, NEWEST_FIRST, rng=random.Random(seed))
+        return assemble(self.GROUPS, SHUFFLE, NEWEST_FIRST, rng=random.Random(seed))
 
     def test_every_show_keeps_its_own_order(self):
         for seed in range(200):
@@ -160,15 +158,15 @@ class TestShuffle:
         assert len({tuple(_names(self._shuffled(seed))) for seed in range(50)}) > 1
 
     def test_date_direction_is_ignored(self):
-        a = PlaylistBuilder.assemble(self.GROUPS, SHUFFLE, NEWEST_FIRST, rng=random.Random(7))
-        b = PlaylistBuilder.assemble(self.GROUPS, SHUFFLE, OLDEST_FIRST, rng=random.Random(7))
+        a = assemble(self.GROUPS, SHUFFLE, NEWEST_FIRST, rng=random.Random(7))
+        b = assemble(self.GROUPS, SHUFFLE, OLDEST_FIRST, rng=random.Random(7))
         assert a == b
 
 
 class TestSortWithinShow:
     def test_newest_and_oldest(self):
-        assert _names(PlaylistBuilder.sort_within_show(STORY, PickFrom.NEWEST)) == ["story3", "story2", "story1"]
-        assert _names(PlaylistBuilder.sort_within_show(list(reversed(STORY)), PickFrom.OLDEST)) == [
+        assert _names(sort_within_show(STORY, PickFrom.NEWEST)) == ["story3", "story2", "story1"]
+        assert _names(sort_within_show(list(reversed(STORY)), PickFrom.OLDEST)) == [
             "story1",
             "story2",
             "story3",
@@ -179,7 +177,5 @@ class TestNoEpisodes:
     def test_empty_input_is_safe_in_every_mode(self):
         for arrangement in (BY_POSITION, BY_DATE, SHUFFLE):
             for direction in (NEWEST_FIRST, OLDEST_FIRST):
-                assert PlaylistBuilder.assemble([], arrangement, direction) == []
-                assert (
-                    PlaylistBuilder.assemble([_contribution("seq", [], PickFrom.OLDEST)], arrangement, direction) == []
-                )
+                assert assemble([], arrangement, direction) == []
+                assert assemble([_contribution("seq", [], PickFrom.OLDEST)], arrangement, direction) == []

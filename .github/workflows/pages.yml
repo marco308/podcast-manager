@@ -1,8 +1,8 @@
 name: Pages
 
 # Publishes site/ (the non-technical project page) to GitHub Pages.
-# Pages isn't available on a private free-plan repo, so the deploy is skipped
-# until the repo is public and Settings → Pages → Source is "GitHub Actions".
+# Settings → Pages → Source must be "GitHub Actions". A private fork skips the
+# deploy, because Pages needs a paid plan there.
 
 on:
   push:

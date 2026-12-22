@@ -23,20 +23,15 @@ For the iOS app, see [ios/README.md](ios/README.md) for the XcodeGen workflow an
 
 ## Before opening a PR
 
-Run the same checks CI runs:
+Run the same checks CI runs, from the repo root:
 
 ```bash
-# Backend (from backend/)
-ruff check app
-ruff format --check app
-pytest tests
-
-# Frontend (from frontend/)
-npm run lint
-npm run format:check
-npm test
-npm run build
+make lint test        # backend: ruff on app, scripts and tests, then pytest
+make frontend-check   # frontend: lint, format check, tests and build
+make ios-test         # only if you changed ios/ (needs a Mac with Xcode)
 ```
+
+How the app works inside is in [docs/architecture](docs/architecture). If your change makes a page there wrong, update it in the same pull request.
 
 Keep PRs small and focused, and describe the behavior change (not just the diff). If you're adding a feature, an issue first is appreciated so we can agree on the approach.
 

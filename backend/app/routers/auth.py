@@ -19,6 +19,7 @@ from app.database import get_db
 from app.jobs import locks
 from app.models.session import Session
 from app.models.user import User
+from app.observability import log_old_client
 from app.rate_limit import limiter
 from app.schemas.common import MessageResponse
 from app.schemas.user import UserResponse
@@ -475,8 +476,8 @@ async def _complete_login(
 
 class MobileExchangeRequest(BaseModel):
     code: str = Field(min_length=16, max_length=128)
-    # Required when the login sent a code_challenge; builds that predate
-    # issue #307 send neither.
+    # Required when the login sent a code_challenge; iOS build 12
+    # and older send neither (docs/old-app-versions.md).
     code_verifier: str | None = Field(default=None, min_length=43, max_length=128)
 
 
@@ -522,6 +523,8 @@ async def mobile_exchange(
     if pending is None:
         logger.warning("Mobile exchange attempted with invalid or expired code")
         raise HTTPException(status_code=401, detail="Invalid or expired exchange code")
+    if pending.code_challenge is None:
+        log_old_client("unbound_exchange_code")
     return MobileExchangeResponse(
         session_id=pending.session_id,
         csrf_token=pending.csrf_token,

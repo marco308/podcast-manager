@@ -11,6 +11,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 from sqlalchemy import create_engine, text
@@ -43,7 +44,7 @@ def _run_script(db_path: Path) -> subprocess.CompletedProcess[str]:
 
 
 def _stamped_revision(db_path: Path) -> str | None:
-    with sqlite3.connect(db_path) as conn:
+    with closing(sqlite3.connect(db_path)) as conn, conn:
         try:
             row = conn.execute("SELECT version_num FROM alembic_version").fetchone()
         except sqlite3.OperationalError:
@@ -96,7 +97,7 @@ def test_old_shape_database_is_rejected(tmp_path: Path) -> None:
     """Missing schema objects must abort with a non-zero exit, not stamp."""
     db = tmp_path / "old_shape.db"
     _create_all(db)
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute("ALTER TABLE podcasts DROP COLUMN unplayed_episodes")
         conn.commit()
 

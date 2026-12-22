@@ -1,4 +1,4 @@
-"""Shared router helpers for talking to Spotify as the signed-in user.
+"""Shared router helpers: Spotify as the signed-in user, and common lookups.
 
 Every route that calls Spotify gets its client from :func:`spotify_client`,
 so they all share the same token handling: a token fresh from
@@ -8,22 +8,41 @@ no longer accepts it), whether that shows up on the first token read or inside a
 401 retry.
 """
 
+import asyncio
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Annotated
 
 import httpx
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Path, Request
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import Response
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.jobs import locks
+from app.models.playlist import Playlist
 from app.models.session import Session
+from app.models.user import User
 from app.routers.auth import clear_session_cookies
+from app.schemas.playlist import DB_ID_MAX
 from app.services.credentials import SpotifyReauthError
 from app.services.spotify import REQUEST_MAX_RETRY_AFTER_SECONDS, SpotifyService
 from app.services.token_manager import TokenManager
 
 logger = logging.getLogger(__name__)
+
+# How long a request will wait for the shared write lock before giving up.
+# A scheduled rebuild can hold it for many minutes, so fail fast with a 409 the
+# UI can explain, rather than blocking until the client or a proxy times out
+# (issue #153).
+WRITE_LOCK_WAIT_SECONDS = 5
+
+# Path IDs are bounded to what SQLite's INTEGER can hold: a larger int
+# reaches the driver and raises OverflowError (a 500) rather than a 422.
+PlaylistId = Annotated[int, Path(ge=1, le=DB_ID_MAX)]
+PodcastId = Annotated[int, Path(ge=1, le=DB_ID_MAX)]
 
 
 class ReauthRequired(HTTPException):
@@ -120,3 +139,42 @@ async def spotify_client(db: AsyncSession, user_id: int) -> SpotifyService:
         max_retry_after=REQUEST_MAX_RETRY_AFTER_SECONDS,
         on_unauthorized=token_manager.force_refresh,
     )
+
+
+async def get_owned_playlist(db: AsyncSession, playlist_id: int, user_id: int) -> Playlist:
+    """Load a playlist scoped to the user, or 404."""
+    result = await db.execute(select(Playlist).where((Playlist.id == playlist_id) & (Playlist.user_id == user_id)))
+    playlist = result.scalar_one_or_none()
+    if not playlist:
+        raise HTTPException(status_code=404, detail="Playlist not found")
+    return playlist
+
+
+async def get_user(db: AsyncSession, user_id: int) -> User:
+    result = await db.execute(select(User).where(User.id == user_id))
+    user = result.scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    return user
+
+
+@asynccontextmanager
+async def playlist_write_lock_or_409() -> AsyncIterator[None]:
+    """Acquire the shared playlist write lock or raise 409.
+
+    Serialises manual runs against the daily rebuild and the cleanup job
+    (issue #89, PR3) without leaving the caller hanging (issue #153).
+    """
+    try:
+        await asyncio.wait_for(locks.playlist_write_lock.acquire(), timeout=WRITE_LOCK_WAIT_SECONDS)
+    except TimeoutError:
+        logger.info("Manual run rejected — playlist_write_lock held by another job")
+        raise HTTPException(
+            status_code=409,
+            detail="A playlist update is already running. Please try again shortly.",
+        ) from None
+
+    try:
+        yield
+    finally:
+        locks.playlist_write_lock.release()

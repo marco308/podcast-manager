@@ -25,7 +25,7 @@ from app.observability import (
     route_template,
 )
 from app.rate_limit import limiter
-from app.routers import auth_router, jobs_router, playlists_router, podcasts_router
+from app.routers import auth_router, jobs_router, playlist_runs_router, playlists_router, podcasts_router
 from app.routers._deps import ReauthRequired, reauth_required_handler
 from app.schemas.common import HealthResponse
 
@@ -238,6 +238,7 @@ app.add_middleware(ObservabilityMiddleware)
 app.include_router(auth_router, prefix="/api")
 app.include_router(podcasts_router, prefix="/api")
 app.include_router(playlists_router, prefix="/api")
+app.include_router(playlist_runs_router, prefix="/api")
 app.include_router(jobs_router, prefix="/api")
 
 

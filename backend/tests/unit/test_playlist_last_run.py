@@ -19,12 +19,8 @@ from app.database import Base
 from app.models import Playlist, User
 from app.routers.playlists import _build_playlist_response
 from app.services.encryption import TokenDecryptionError
-from app.services.playlist_builder import (
-    EpisodeFetchError,
-    PlaylistBuilder,
-    PlaylistBuildError,
-    describe_build_failure,
-)
+from app.services.episode_fetch import EpisodeFetchError
+from app.services.playlist_builder import PlaylistBuilder, PlaylistBuildError, describe_build_failure
 
 
 @pytest_asyncio.fixture

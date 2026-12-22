@@ -21,6 +21,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -60,7 +61,7 @@ def test_upgrade_head_then_downgrade_base_completes(tmp_path: Path) -> None:
     _assert_ok(_run_alembic(db, "upgrade", "head"))
     _assert_ok(_run_alembic(db, "downgrade", "base"))
 
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert "podcasts" not in tables, "downgrade base should drop the schema"
 
@@ -77,7 +78,7 @@ def test_007_downgrade_preserves_single_category(tmp_path: Path) -> None:
     db = tmp_path / "categories.db"
     _assert_ok(_run_alembic(db, "upgrade", "007_multi_category"))
 
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         conn.executemany(
             "INSERT INTO podcasts (spotify_id, name, is_sequential, is_weekend_only, categories) "
             "VALUES (?, ?, 0, 0, ?)",
@@ -91,7 +92,7 @@ def test_007_downgrade_preserves_single_category(tmp_path: Path) -> None:
 
     _assert_ok(_run_alembic(db, "downgrade", "006_add_sessions"))
 
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         rows = dict(conn.execute("SELECT spotify_id, category FROM podcasts"))
     assert rows == {"s1": "news", "s2": "none", "s3": "primary"}
 
@@ -104,7 +105,7 @@ def test_016_clears_counts_on_upgrade_and_restores_zero_on_downgrade(tmp_path: P
     db = tmp_path / "unplayed.db"
     _assert_ok(_run_alembic(db, "upgrade", "015_podcast_is_archived"))
 
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         conn.executemany(
             "INSERT INTO podcasts (spotify_id, name, total_episodes, unplayed_episodes, is_sequential) "
             "VALUES (?, ?, ?, ?, 0)",
@@ -114,13 +115,13 @@ def test_016_clears_counts_on_upgrade_and_restores_zero_on_downgrade(tmp_path: P
 
     _assert_ok(_run_alembic(db, "upgrade", "016_unplayed_episodes_nullable"))
 
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         rows = dict(conn.execute("SELECT spotify_id, unplayed_episodes FROM podcasts"))
     assert rows == {"s1": None, "s2": None}
 
     _assert_ok(_run_alembic(db, "downgrade", "015_podcast_is_archived"))
 
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         rows = dict(conn.execute("SELECT spotify_id, unplayed_episodes FROM podcasts"))
         nullable = {row[1]: not row[3] for row in conn.execute("PRAGMA table_info(podcasts)")}
     assert rows == {"s1": 0, "s2": 0}
@@ -149,7 +150,7 @@ def test_020_hashes_existing_session_ids_in_place(tmp_path: Path) -> None:
     db = tmp_path / "sessions.db"
     _assert_ok(_run_alembic(db, "upgrade", "019_podcast_unplayed_counted_at"))
 
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute(
             "INSERT INTO users (id, spotify_id, access_token, refresh_token, token_expires_at) "
             "VALUES (1, 'me', 'a', 'r', '2099-01-01 00:00:00')"
@@ -162,7 +163,7 @@ def test_020_hashes_existing_session_ids_in_place(tmp_path: Path) -> None:
 
     _assert_ok(_run_alembic(db, "upgrade", "head"))
 
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         rows = dict(conn.execute("SELECT csrf_token, session_id FROM sessions"))
     assert rows == {
         "csrf-web": hashlib.sha256(b"plain-web").hexdigest(),
@@ -174,7 +175,7 @@ def test_020_hashes_existing_session_ids_in_place(tmp_path: Path) -> None:
 
     # Hashes can't be reversed, so downgrade signs everyone out.
     _assert_ok(_run_alembic(db, "downgrade", "019_podcast_unplayed_counted_at"))
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone() == (0,)
 
 
@@ -184,7 +185,7 @@ def test_023_drops_orphans_and_keeps_everything_else(tmp_path: Path) -> None:
     db = tmp_path / "orphans.db"
     _assert_ok(_run_alembic(db, "upgrade", "022_run_history"))
 
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute(
             "INSERT INTO users (id, spotify_id, access_token, refresh_token, token_expires_at) "
             "VALUES (1, 'me', 'a', 'r', '2099-01-01 00:00:00')"
@@ -204,7 +205,7 @@ def test_023_drops_orphans_and_keeps_everything_else(tmp_path: Path) -> None:
 
     _assert_ok(_run_alembic(db, "upgrade", "head"))
 
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         assert conn.execute("SELECT id FROM playlists").fetchall() == [(1,)]
         assert conn.execute("SELECT playlist_id, podcast_id FROM playlist_podcasts").fetchall() == [(1, 1)]
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
@@ -215,7 +216,7 @@ def test_migrating_a_table_does_not_cascade(tmp_path: Path) -> None:
     empty playlist_podcasts along with it."""
     db = tmp_path / "cascade.db"
     _assert_ok(_run_alembic(db, "upgrade", "head"))
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute(
             "INSERT INTO users (id, spotify_id, access_token, refresh_token, token_expires_at) "
             "VALUES (1, 'me', 'a', 'r', '2099-01-01 00:00:00')"
@@ -233,5 +234,5 @@ def test_migrating_a_table_does_not_cascade(tmp_path: Path) -> None:
     # 022 and 021 both rebuild ``playlists`` on the way down.
     _assert_ok(_run_alembic(db, "downgrade", "020_hash_session_ids"))
 
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         assert conn.execute("SELECT playlist_id, podcast_id FROM playlist_podcasts").fetchall() == [(1, 1)]

@@ -4,7 +4,7 @@
 take the write lock in the request, answer 202 with a SyncLog run id, and
 carry on in a background task that owns the lock until it is done. Without
 the header they stay synchronous (installed iOS builds rely on that; the
-response shapes are pinned in ``test_api_contract_issue310.py``).
+response shapes are pinned in ``test_api_contract.py``).
 """
 
 import asyncio
@@ -25,8 +25,10 @@ from app.jobs import locks, manual_run
 from app.models import Playlist, Session, SyncLog, User
 from app.models.sync_log import SyncStatus
 from app.rate_limit import limiter
+from app.routers import _deps as deps_module
 from app.routers import auth as auth_module
 from app.routers import jobs as jobs_module
+from app.routers import playlist_runs as playlist_runs_module
 from app.routers import playlists as playlists_module
 from app.routers.auth import get_current_session, get_current_user_id, validate_csrf_token
 from app.services.encryption import TokenDecryptionError
@@ -43,7 +45,7 @@ def _fresh_locks(monkeypatch):
     monkeypatch.setattr(locks, "playlist_write_lock", asyncio.Lock())
     monkeypatch.setattr(locks, "library_sync_lock", asyncio.Lock())
     monkeypatch.setattr(locks, "account_write_gate", locks.AccountWriteGate())
-    monkeypatch.setattr(playlists_module, "WRITE_LOCK_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(deps_module, "WRITE_LOCK_WAIT_SECONDS", 0.05)
     monkeypatch.setattr(auth_module, "ACCOUNT_DELETE_LOCK_WAIT_SECONDS", 0.05)
 
 
@@ -94,7 +96,7 @@ async def maker():
 @pytest_asyncio.fixture
 async def client(maker):
     app = FastAPI()
-    for module in (playlists_module, jobs_module, auth_module):
+    for module in (playlists_module, playlist_runs_module, jobs_module, auth_module):
         app.include_router(module.router)
     app.dependency_overrides[get_current_user_id] = lambda: 1
     app.dependency_overrides[validate_csrf_token] = lambda: SESSION
@@ -301,8 +303,8 @@ class TestAsyncRun:
     async def test_without_the_header_the_run_stays_synchronous_and_is_recorded(self, client, maker, monkeypatch):
         builder = MagicMock()
         builder.update_playlist = AsyncMock(return_value=PlaylistUpdateResult(1, "Commute", True, 4))
-        monkeypatch.setattr(playlists_module, "PlaylistBuilder", MagicMock(return_value=builder))
-        monkeypatch.setattr(playlists_module, "TokenManager", MagicMock())
+        monkeypatch.setattr(playlist_runs_module, "PlaylistBuilder", MagicMock(return_value=builder))
+        monkeypatch.setattr(playlist_runs_module, "TokenManager", MagicMock())
 
         response = await client.post("/playlists/1/run")
 

@@ -49,28 +49,21 @@ class TestPodcastRouteKey:
     async def test_integer_id_is_the_key(self, maker):
         await _seed_podcast(maker)
         async with maker() as db:
-            response = await get_podcast(podcast_id="1", user_id=1, db=db)
+            response = await get_podcast(podcast_id=1, user_id=1, db=db)
             assert response.id == 1
             assert response.spotify_id == "4rOoJ6Egrf8K2IrywzwOMk"
 
             updated = await update_podcast(
-                podcast_id="1", update_data=PodcastUpdate(is_sequential=True), session=SimpleNamespace(user_id=1), db=db
+                podcast_id=1, update_data=PodcastUpdate(is_sequential=True), session=SimpleNamespace(user_id=1), db=db
             )
             assert updated.is_sequential is True
-
-    @pytest.mark.asyncio
-    async def test_spotify_id_still_resolves_for_old_clients(self, maker):
-        await _seed_podcast(maker)
-        async with maker() as db:
-            response = await get_podcast(podcast_id="4rOoJ6Egrf8K2IrywzwOMk", user_id=1, db=db)
-            assert response.id == 1
 
     @pytest.mark.asyncio
     async def test_unknown_id_is_404(self, maker):
         await _seed_podcast(maker)
         async with maker() as db:
             with pytest.raises(HTTPException) as exc_info:
-                await get_podcast(podcast_id="99", user_id=1, db=db)
+                await get_podcast(podcast_id=99, user_id=1, db=db)
             assert exc_info.value.status_code == 404
 
 

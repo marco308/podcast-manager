@@ -159,10 +159,11 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.component }}
           cache-to: type=gha,mode=max,scope=${{ matrix.component }}
 
-  # Merge Dependabot minor/patch PRs once every job above has passed. Branch
-  # protection (required checks) is not available on this private repo's plan,
-  # so GitHub's native auto-merge would merge without waiting for CI — gating
-  # on `needs` here is what makes "merge if green" actually hold.
+  # Merge Dependabot minor/patch PRs once every job above has passed. main
+  # has required checks, so GitHub's native auto-merge would wait for CI too;
+  # this job stays because it also decides which bumps may merge unread (below)
+  # and starts the build of main afterwards, which a merge made with
+  # GITHUB_TOKEN doesn't trigger by itself.
   #
   # Skipped: semver-major bumps (human review), Docker base images (a
   # python:3.14 -> 3.15 tag counts as "minor" but only the build is exercised,

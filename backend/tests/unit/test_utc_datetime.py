@@ -36,6 +36,7 @@ def session():
     Base.metadata.create_all(engine)
     with Session(engine) as s:
         yield s
+    engine.dispose()
 
 
 class TestRoundTrip:

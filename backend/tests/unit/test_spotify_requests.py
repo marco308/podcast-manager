@@ -5,15 +5,19 @@ Covers issues #433 (library removal and playlist ``item`` entries), #434
 a truncated write described as such).
 """
 
+import json
 import logging
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
 
 from app.jobs.cleanup import _played_uris_from_items
+from app.services.episode_fetch import walk_from_head
 from app.services.library_sync import sync_library
-from app.services.playlist_builder import PlaylistBuilder, describe_build_failure
+from app.services.playlist_builder import describe_build_failure
 from app.services.spotify import (
     HTTP_TIMEOUT,
     MAX_RETRIES,
@@ -139,8 +143,7 @@ async def test_episode_repeated_across_pages_is_counted_once():
     spotify.get_show_episodes = AsyncMock(
         side_effect=[{"items": newest, "next": "more"}, {"items": second, "next": None}]
     )
-    builder = PlaylistBuilder(MagicMock(), MagicMock(id=1), token_manager=MagicMock())
-    items, complete = await builder._walk_from_head(spotify, "s", None)
+    items, complete = await walk_from_head(spotify, "s", None)
     assert [ep["id"] for ep in items] == [f"e{i}" for i in range(51)]
     assert complete
 
@@ -159,3 +162,54 @@ def test_truncated_write_is_not_described_as_unchanged():
     message = describe_build_failure(PlaylistTruncatedError("x"))
     assert "missing episodes" in message
     assert "unchanged" not in message
+
+
+class TestTokenExchange:
+    @pytest.mark.asyncio
+    async def test_sends_the_pkce_verifier_and_returns_an_absolute_expiry(self):
+        payload = {"access_token": "a", "refresh_token": "r", "expires_in": 3600}
+        service, requests = _service(lambda n, r: httpx.Response(200, json=payload))
+
+        before = datetime.now(UTC)
+        tokens = await service.exchange_code_for_tokens("the-code", "the-verifier")
+
+        form = parse_qs(requests[0].content.decode())
+        assert form["grant_type"] == ["authorization_code"]
+        assert form["code"] == ["the-code"]
+        assert form["code_verifier"] == ["the-verifier"]
+        assert requests[0].headers["Authorization"].startswith("Basic ")
+        assert (tokens["access_token"], tokens["refresh_token"]) == ("a", "r")
+        assert timedelta(minutes=59) < tokens["expires_at"] - before < timedelta(minutes=61)
+
+    @pytest.mark.asyncio
+    async def test_a_refused_code_raises(self):
+        service, _ = _service(lambda n, r: httpx.Response(400, json={"error": "invalid_grant"}))
+        with pytest.raises(httpx.HTTPStatusError):
+            await service.exchange_code_for_tokens("used", "v")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("sent", "kept"), [({"refresh_token": "new"}, "new"), ({}, "old")])
+    async def test_refresh_keeps_the_old_refresh_token_unless_spotify_rotates_it(self, sent, kept):
+        payload = {"access_token": "a", "expires_in": 3600, **sent}
+        service, _ = _service(lambda n, r: httpx.Response(200, json=payload))
+        assert (await service.refresh_access_token("old"))["refresh_token"] == kept
+
+
+class TestPlaylistDetails:
+    @pytest.mark.asyncio
+    async def test_only_the_given_fields_are_sent(self):
+        service, requests = _service(lambda n, r: httpx.Response(200))
+        await service.update_playlist_details("p", name="New name")
+        assert json.loads(requests[0].content) == {"name": "New name"}
+
+    @pytest.mark.asyncio
+    async def test_nothing_to_change_makes_no_call(self):
+        service, requests = _service(lambda n, r: httpx.Response(200))
+        await service.update_playlist_details("p")
+        assert requests == []
+
+    @pytest.mark.asyncio
+    async def test_owner_lookup_asks_only_for_what_the_check_needs(self):
+        service, requests = _service(lambda n, r: httpx.Response(200, json={"id": "p", "owner": {"id": "me"}}))
+        assert (await service.get_playlist("p"))["owner"]["id"] == "me"
+        assert dict(requests[0].url.params) == {"fields": "id,name,owner(id)"}

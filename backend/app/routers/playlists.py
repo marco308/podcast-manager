@@ -1,22 +1,15 @@
 """Playlists router for managing playlist configurations."""
 
-import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AsyncExitStack, asynccontextmanager
-from typing import Annotated, Any
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.database import get_db
-from app.jobs import locks, manual_run
-from app.jobs.sync_log import SyncLogRun, sync_log_run
 from app.models.playlist import (
     SLEEP_DEFAULT_EPISODE_LIMIT,
     Arrangement,
@@ -27,14 +20,18 @@ from app.models.playlist import (
 from app.models.playlist_podcast import PlaylistPodcast
 from app.models.podcast import Podcast
 from app.models.session import Session
-from app.models.sync_log import SyncStatus
-from app.models.user import User
-from app.rate_limit import limiter
-from app.routers._deps import ReauthRequired, sign_out_for_reauth, spotify_client
+from app.routers._deps import (
+    PlaylistId,
+    PodcastId,
+    ReauthRequired,
+    get_owned_playlist,
+    get_user,
+    playlist_write_lock_or_409,
+    spotify_client,
+)
 from app.routers.auth import get_current_user_id, validate_csrf_token
 from app.schemas.common import MessageResponse
 from app.schemas.playlist import (
-    DB_ID_MAX,
     AddPodcastsResponse,
     AssignmentOverride,
     AssignmentOverrideUpdate,
@@ -48,63 +45,21 @@ from app.schemas.playlist import (
     PlaylistPodcastsReplace,
     PlaylistResponse,
     PlaylistUpdate,
-    RunAcceptedResponse,
-    RunAllPlaylistsResponse,
-    RunPlaylistResponse,
     SpotifyPlaylistOption,
     SpotifyPlaylistOptionListResponse,
 )
 from app.services.assignment_rules import resolve_rule
-from app.services.playlist_builder import PlaylistBuilder, spotify_playlist_description
-from app.services.spotify import REQUEST_MAX_RETRY_AFTER_SECONDS
-from app.services.token_manager import TokenManager
+from app.services.playlist_builder import spotify_playlist_description
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/playlists", tags=["Playlists"])
 
-# How long a manual run will wait for the shared write lock before giving up.
-# A scheduled rebuild can hold it for many minutes, and nginx cuts the request
-# off at 30s anyway — so fail fast with a 409 the UI can explain, rather than
-# blocking until the client times out (issue #153).
-WRITE_LOCK_WAIT_SECONDS = 5
-
-# Refusal for a manual run of a disabled playlist (issue #239). Checked twice:
-# once up front, and again once the write lock is held.
-DISABLED_PLAYLIST_DETAIL = "This playlist is disabled. Enable it to run it."
-
 # ``GET /me/playlists`` pages at 50; this bounds the link picker to 1000.
 SPOTIFY_PLAYLIST_PAGE_SIZE = 50
 SPOTIFY_PLAYLIST_MAX_PAGES = 20
 
-# Path IDs are bounded to what SQLite's INTEGER can hold: a larger int
-# reaches the driver and raises OverflowError (a 500) rather than a 422.
-PlaylistId = Annotated[int, Path(ge=1, le=DB_ID_MAX)]
-PodcastId = Annotated[int, Path(ge=1, le=DB_ID_MAX)]
-
 DUPLICATE_LINK_DETAIL = "That Spotify playlist is already linked to another playlist."
-
-
-@asynccontextmanager
-async def _playlist_write_lock() -> AsyncIterator[None]:
-    """Acquire the shared playlist write lock or raise 409.
-
-    Serialises manual runs against the daily rebuild and the cleanup job
-    (issue #89, PR3) without leaving the caller hanging (issue #153).
-    """
-    try:
-        await asyncio.wait_for(locks.playlist_write_lock.acquire(), timeout=WRITE_LOCK_WAIT_SECONDS)
-    except TimeoutError:
-        logger.info("Manual run rejected — playlist_write_lock held by another job")
-        raise HTTPException(
-            status_code=409,
-            detail="A playlist update is already running. Please try again shortly.",
-        ) from None
-
-    try:
-        yield
-    finally:
-        locks.playlist_write_lock.release()
 
 
 def _is_not_found(exc: Exception) -> bool:
@@ -188,14 +143,6 @@ async def _flush_playlist_link(db: AsyncSession) -> None:
         raise HTTPException(status_code=409, detail=DUPLICATE_LINK_DETAIL) from None
 
 
-async def _get_user(db: AsyncSession, user_id: int) -> User:
-    result = await db.execute(select(User).where(User.id == user_id))
-    user = result.scalar_one_or_none()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-    return user
-
-
 async def _check_spotify_playlist_link(
     db: AsyncSession,
     user_id: int,
@@ -223,7 +170,7 @@ async def _check_spotify_playlist_link(
             detail=f"That Spotify playlist is already linked to '{clash}'.",
         )
 
-    user = await _get_user(db, user_id)
+    user = await get_user(db, user_id)
     spotify = await spotify_client(db, user_id)
     try:
         data = await spotify.get_playlist(spotify_playlist_id)
@@ -296,7 +243,7 @@ async def list_spotify_playlists(
     playlist, and the server refuses to link one the user doesn't own.
     Declared before ``/{playlist_id}`` so the path isn't parsed as an ID.
     """
-    user = await _get_user(db, user_id)
+    user = await get_user(db, user_id)
     linked_result = await db.execute(
         select(Playlist.spotify_playlist_id, Playlist.id).where(
             (Playlist.user_id == user_id) & Playlist.spotify_playlist_id.is_not(None)
@@ -390,7 +337,7 @@ async def get_playlist(
     db: AsyncSession = Depends(get_db),
 ) -> PlaylistResponse:
     """Get a playlist by ID."""
-    playlist = await _get_owned_playlist(db, playlist_id, user_id)
+    playlist = await get_owned_playlist(db, playlist_id, user_id)
 
     count = await _get_podcast_count(db, playlist.id)
     return _build_playlist_response(playlist, count)
@@ -404,7 +351,7 @@ async def update_playlist(
     db: AsyncSession = Depends(get_db),
 ) -> PlaylistResponse:
     """Update playlist configuration."""
-    playlist = await _get_owned_playlist(db, playlist_id, session.user_id)
+    playlist = await get_owned_playlist(db, playlist_id, session.user_id)
 
     new_kind = update_data.kind.value if update_data.kind is not None else playlist.kind
     if new_kind != PlaylistKind.SLEEP.value and update_data.default_pick_from == PickFrom.RANDOM:
@@ -502,12 +449,12 @@ async def delete_playlist(
     that is how Spotify deletes a playlist you own — and only then removed
     locally, so a Spotify failure leaves everything as it was (issue #247).
     """
-    playlist = await _get_owned_playlist(db, playlist_id, session.user_id)
+    playlist = await get_owned_playlist(db, playlist_id, session.user_id)
 
     if remove_from_spotify and playlist.spotify_playlist_id:
         # Hold the write lock so a rebuild can't be writing to the playlist
         # (or, for a new one, creating it) while it is removed.
-        async with _playlist_write_lock():
+        async with playlist_write_lock_or_409():
             spotify = await spotify_client(db, session.user_id)
             try:
                 await spotify.unfollow_playlist(
@@ -531,7 +478,7 @@ async def delete_playlist(
     # The write lock here too: a rebuild that is creating this playlist's
     # Spotify playlist would otherwise save its ID onto a deleted row, which
     # orphans the new Spotify playlist and fails the rest of the run.
-    async with _playlist_write_lock():
+    async with playlist_write_lock_or_409():
         await db.delete(playlist)
         await db.commit()  # persist before the response is sent (see get_db)
     return {"message": "Playlist deleted"}
@@ -571,15 +518,6 @@ def _build_assignment_response(
     )
 
 
-async def _get_owned_playlist(db: AsyncSession, playlist_id: int, user_id: int) -> Playlist:
-    """Load a playlist scoped to the user, or 404."""
-    result = await db.execute(select(Playlist).where((Playlist.id == playlist_id) & (Playlist.user_id == user_id)))
-    playlist = result.scalar_one_or_none()
-    if not playlist:
-        raise HTTPException(status_code=404, detail="Playlist not found")
-    return playlist
-
-
 @router.get("/{playlist_id}/podcasts", response_model=PlaylistPodcastListResponse)
 async def list_playlist_podcasts(
     playlist_id: PlaylistId,
@@ -592,7 +530,7 @@ async def list_playlist_podcasts(
     ``resolve_rule``) and the raw override, so the UI can show which parts
     are inherited and offer "reset to default".
     """
-    playlist = await _get_owned_playlist(db, playlist_id, user_id)
+    playlist = await get_owned_playlist(db, playlist_id, user_id)
     return await _assignment_list(db, playlist)
 
 
@@ -630,7 +568,7 @@ async def replace_playlist_podcasts(
     A listed podcast that has been archived or has left the library since the
     client loaded it is skipped, as when adding.
     """
-    playlist = await _get_owned_playlist(db, playlist_id, session.user_id)
+    playlist = await get_owned_playlist(db, playlist_id, session.user_id)
 
     wanted = {item.podcast_id: item for item in data.items}
     if len(wanted) != len(data.items):
@@ -702,7 +640,7 @@ async def update_playlist_podcast(
     A field present in the body and ``null`` clears that override (the row
     goes back to inheriting); an absent field is left alone.
     """
-    playlist = await _get_owned_playlist(db, playlist_id, session.user_id)
+    playlist = await get_owned_playlist(db, playlist_id, session.user_id)
 
     result = await db.execute(
         select(Podcast, PlaylistPodcast)
@@ -740,7 +678,7 @@ async def add_podcasts_to_playlist(
     adds of the same podcast can both pass the "already assigned" check; the
     unique constraint stops the second, which gets a 409.
     """
-    await _get_owned_playlist(db, playlist_id, session.user_id)
+    await get_owned_playlist(db, playlist_id, session.user_id)
 
     # Get current max position
     max_pos_result = await db.execute(
@@ -793,7 +731,7 @@ async def remove_podcast_from_playlist(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
     """Remove a podcast from a playlist."""
-    await _get_owned_playlist(db, playlist_id, session.user_id)
+    await get_owned_playlist(db, playlist_id, session.user_id)
 
     result = await db.execute(
         select(PlaylistPodcast).where(
@@ -825,7 +763,7 @@ async def reorder_playlist_podcasts(
     podcast exactly once: a partial or repeated list would leave two rows on
     the same position, so either is refused with a 400 and nothing changes.
     """
-    await _get_owned_playlist(db, playlist_id, session.user_id)
+    await get_owned_playlist(db, playlist_id, session.user_id)
 
     result = await db.execute(select(PlaylistPodcast).where(PlaylistPodcast.playlist_id == playlist_id))
     assignments = {assignment.podcast_id: assignment for assignment in result.scalars()}
@@ -851,231 +789,3 @@ async def reorder_playlist_podcasts(
     await db.commit()  # persist before the response is sent (see get_db)
 
     return {"message": "Podcasts reordered"}
-
-
-# --- Playlist run endpoints ---
-
-# The opt-in for an async run (issue #242): RFC 7240's ``Prefer:
-# respond-async``. Without it a run is served synchronously, exactly as
-# before, because installed iOS builds send no such header and decode the
-# synchronous response.
-RESPOND_ASYNC = "respond-async"
-
-RUN_ACCEPTED_RESPONSES: dict[int | str, dict] = {
-    202: {
-        "model": RunAcceptedResponse,
-        "description": "With `Prefer: respond-async`: the run has started; poll `Location`.",
-    }
-}
-
-
-def _wants_async(request: Request) -> bool:
-    """Whether the client asked for an async run with ``Prefer: respond-async``."""
-    prefer = request.headers.get("prefer")
-    # isinstance: tests call the handlers with a MagicMock request.
-    return isinstance(prefer, str) and RESPOND_ASYNC in (p.strip().lower() for p in prefer.split(","))
-
-
-async def _accept_async_run(
-    stack: AsyncExitStack,
-    work: Callable[[SyncLogRun], Awaitable[None]],
-    message: str,
-) -> JSONResponse:
-    """Record the run and hand it, with the lock ``stack`` holds, to a background task.
-
-    ``stack`` already holds ``playlist_write_lock``; the run's SyncLog row is
-    added to it here and the background task closes it, so the lock is never
-    free between the 202 and the work. If anything fails before the task owns
-    the stack, the stack is closed here and the lock released.
-    """
-    try:
-        run = await stack.enter_async_context(sync_log_run(manual_run.MANUAL_PLAYLIST_UPDATE_JOB_TYPE))
-        if run.id is None:
-            # Without a row there is nothing to poll, so don't start a run
-            # the client could never see the end of.
-            run.fail("Could not record the run; it was not started.")
-            raise HTTPException(status_code=503, detail="Could not start the run. Please try again.")
-        manual_run.start_in_background(stack, run, work)
-    except BaseException:
-        await stack.aclose()
-        raise
-
-    return JSONResponse(
-        status_code=202,
-        content=RunAcceptedResponse(run_id=run.id, status=SyncStatus.RUNNING.value, message=message).model_dump(),
-        headers={"Location": f"/api/jobs/runs/{run.id}", "Preference-Applied": RESPOND_ASYNC},
-    )
-
-
-@router.post(
-    "/{playlist_id}/run",
-    response_model=RunPlaylistResponse,
-    # skipped and partial are only sent when set, as before the model existed.
-    response_model_exclude_unset=True,
-    responses=RUN_ACCEPTED_RESPONSES,
-)
-@limiter.limit("3/10minutes")
-async def run_playlist_update(
-    request: Request,
-    playlist_id: PlaylistId,
-    session: Session = Depends(validate_csrf_token),
-    db: AsyncSession = Depends(get_db),
-) -> Any:
-    """Manually trigger a playlist update.
-
-    Synchronous unless the request sends ``Prefer: respond-async``, which
-    gets a ``202`` with a run id to poll at ``GET /api/jobs/runs/{id}``
-    (issue #242). Either way the run takes the write lock before anything
-    else (409 if it stays busy) and is recorded in SyncLog as
-    ``manual_playlist_update``.
-
-    Disabled playlists are refused with a 409 — see the ``is_enabled`` gates
-    below (issue #239): once up front, and again under the write lock.
-
-    ``/run-all`` needs no such re-read: ``update_all_playlists`` runs its
-    ``is_enabled`` query inside the lock, as the daily job does.
-    """
-    playlist = await _get_owned_playlist(db, playlist_id, session.user_id)
-
-    # Disabled means "never written to on Spotify" — by the daily rebuild, by
-    # the cleanup job, and by a manual run too (issue #239). Refuse here
-    # rather than silently skipping, so a client that offers the button at
-    # all gets told why nothing happened.
-    if not playlist.is_enabled:
-        raise HTTPException(status_code=409, detail=DISABLED_PLAYLIST_DETAIL)
-
-    user = await _get_user(db, session.user_id)
-    # Read before the run: a failed build rolls the session back, which expires
-    # every loaded row, the login session included.
-    user_id = user.id
-
-    if _wants_async(request):
-        stack = AsyncExitStack()
-        # Taken here, in the request, so the 409 still reaches the client.
-        await stack.enter_async_context(_playlist_write_lock())
-        try:
-            # The same re-check as the synchronous path below, under the lock.
-            await db.refresh(playlist)
-            if not playlist.is_enabled:
-                raise HTTPException(status_code=409, detail=DISABLED_PLAYLIST_DETAIL)
-        except BaseException:
-            await stack.aclose()
-            raise
-
-        async def work(run: SyncLogRun) -> None:
-            await manual_run.run_one_playlist(run, user_id, playlist_id)
-
-        return await _accept_async_run(stack, work, f"Updating playlist '{playlist.name}'")
-
-    # Build and update the playlist — use the same TokenManager-based
-    # plumbing as the scheduled job so manual runs also get just-in-time
-    # token refresh at the write boundary (issue #89, AC #5).
-    # Take the shared write lock so a manual run serialises against
-    # the daily rebuild and the cleanup job (issue #89, PR3, AC #3).
-    async with _playlist_write_lock():
-        # The check above ran before the wait, and PATCH /playlists/{id}
-        # doesn't take this lock — so re-read the row now. A playlist
-        # disabled while this request queued behind the daily rebuild must
-        # not be written either (issue #239).
-        await db.refresh(playlist)
-        if not playlist.is_enabled:
-            raise HTTPException(status_code=409, detail=DISABLED_PLAYLIST_DETAIL)
-
-        async with sync_log_run(manual_run.MANUAL_PLAYLIST_UPDATE_JOB_TYPE) as run:
-            builder = PlaylistBuilder(
-                db,
-                user,
-                token_manager=TokenManager(user.id),
-                max_retry_after=REQUEST_MAX_RETRY_AFTER_SECONDS,
-            )
-            result = await builder.update_playlist(playlist)
-            manual_run.record_outcome(run, [result], message=manual_run.single_run_message(result))
-
-    # Persist the builder's flushed writes (last_updated_at) before the
-    # response is sent (see get_db). No-op on the failure path.
-    await db.commit()
-
-    if error := manual_run.reauth_error([result]):
-        raise await sign_out_for_reauth(db, user_id, error)
-
-    if not result.success and not result.partial:
-        # Log the detail; don't hand raw exception text to the client (issue #161).
-        logger.error(f"Manual run failed for playlist '{playlist.name}': {result.error}")
-        raise HTTPException(status_code=500, detail=manual_run.GENERIC_FAILURE)
-
-    response: dict = {
-        "message": manual_run.single_run_message(result),
-        "playlist_id": playlist_id,
-        "episode_count": result.episode_count,
-    }
-    if result.skipped:
-        # Disabled after the re-check above — update_playlist left it
-        # untouched, so say so rather than claiming an update (issue #239).
-        response["skipped"] = True
-    elif result.partial:
-        # The playlist was written, just from incomplete data — the message
-        # names the podcasts we couldn't reach, which is ours, not an
-        # arbitrary exception string.
-        response["partial"] = True
-    return response
-
-
-@router.post("/run-all", response_model=RunAllPlaylistsResponse, responses=RUN_ACCEPTED_RESPONSES)
-@limiter.limit("1/5minutes")
-async def run_all_playlist_updates(
-    request: Request,
-    session: Session = Depends(validate_csrf_token),
-    db: AsyncSession = Depends(get_db),
-) -> Any:
-    """Manually trigger all enabled playlist updates.
-
-    Synchronous unless the request sends ``Prefer: respond-async``; see
-    :func:`run_playlist_update`.
-    """
-    user = await _get_user(db, session.user_id)
-    # Read before the run: a failed build rolls the session back, which expires
-    # every loaded row, the login session included.
-    user_id = user.id
-
-    if _wants_async(request):
-        stack = AsyncExitStack()
-        await stack.enter_async_context(_playlist_write_lock())
-
-        async def work(run: SyncLogRun) -> None:
-            await manual_run.run_all_playlists(run, user_id)
-
-        return await _accept_async_run(stack, work, "Updating all enabled playlists")
-
-    # Update all playlists — same plumbing as the scheduled job (issue #89).
-    # Take the shared write lock so manual fan-out serialises against the
-    # daily rebuild and the cleanup job (issue #89, PR3, AC #3).
-    async with _playlist_write_lock(), sync_log_run(manual_run.MANUAL_PLAYLIST_UPDATE_JOB_TYPE) as run:
-        builder = PlaylistBuilder(
-            db,
-            user,
-            token_manager=TokenManager(user.id),
-            max_retry_after=REQUEST_MAX_RETRY_AFTER_SECONDS,
-        )
-        results = await builder.update_all_playlists()
-        manual_run.record_outcome(run, results, message=manual_run.run_all_message(results))
-
-    # Persist the builder's flushed writes (last_updated_at) before the
-    # response is sent (see get_db).
-    await db.commit()
-
-    # An unusable sign-in fails every playlist the same way, and only a
-    # fresh one fixes it (issues #308 and #432).
-    if error := manual_run.reauth_error(results):
-        raise await sign_out_for_reauth(db, user_id, error)
-
-    # Log the detail; don't hand raw exception text to the client (issue #161).
-    # Partial results keep their message — it names the podcasts we couldn't
-    # reach, which is ours, not an arbitrary exception string.
-    for r in results:
-        if not r.success and not r.partial:
-            logger.error(f"Manual run-all failed for playlist '{r.playlist_name}': {r.error}")
-
-    return {
-        "message": manual_run.run_all_message(results),
-        "results": [manual_run.result_entry(r) for r in results],
-    }

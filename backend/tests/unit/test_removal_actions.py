@@ -101,7 +101,7 @@ class TestArchivePodcast:
                 # Routes are keyed by the integer id (issue #248).
                 hide_id = (await db.execute(select(Podcast.id).where(Podcast.spotify_id == "hide"))).scalar_one()
 
-                response = await update_podcast(str(hide_id), PodcastUpdate(is_archived=True), session=SESSION, db=db)
+                response = await update_podcast(hide_id, PodcastUpdate(is_archived=True), session=SESSION, db=db)
                 assert response.is_archived is True
                 assert response.playlist_ids == []
 
@@ -116,7 +116,7 @@ class TestArchivePodcast:
                 assert {p.spotify_id for p in everything.items} == {"keep", "hide"}
 
                 # Unarchiving brings it back.
-                await update_podcast(str(hide_id), PodcastUpdate(is_archived=False), session=SESSION, db=db)
+                await update_podcast(hide_id, PodcastUpdate(is_archived=False), session=SESSION, db=db)
                 assert (await _list(db)).total == 2
         finally:
             await engine.dispose()

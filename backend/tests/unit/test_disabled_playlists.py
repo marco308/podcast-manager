@@ -25,8 +25,8 @@ from app.jobs import cleanup, locks, scheduler
 from app.models import Playlist, User
 from app.models.playlist import ALL_EPISODES, Arrangement, DateDirection
 from app.rate_limit import limiter
-from app.routers import playlists as playlists_module
-from app.routers.playlists import run_playlist_update
+from app.routers import playlist_runs as playlist_runs_module
+from app.routers.playlist_runs import run_playlist_update
 from app.services.playlist_builder import PlaylistBuilder, PlaylistUpdateResult
 from tests.job_patches import JOB_MODULES_WITH_SESSIONS
 
@@ -234,8 +234,8 @@ class TestManualRunRefusesDisabled:
     async def test_disabled_playlist_run_is_refused_with_409(self, monkeypatch):
         engine, maker = await _make_db()
         builder_factory = MagicMock()
-        monkeypatch.setattr(playlists_module, "PlaylistBuilder", builder_factory)
-        monkeypatch.setattr(playlists_module, "TokenManager", MagicMock())
+        monkeypatch.setattr(playlist_runs_module, "PlaylistBuilder", builder_factory)
+        monkeypatch.setattr(playlist_runs_module, "TokenManager", MagicMock())
         try:
             async with maker() as db:
                 db.add(_user())
@@ -262,8 +262,8 @@ class TestManualRunRefusesDisabled:
         builder.update_playlist = AsyncMock(
             return_value=PlaylistUpdateResult(playlist_id=1, playlist_name="On", success=True, episode_count=3)
         )
-        monkeypatch.setattr(playlists_module, "PlaylistBuilder", MagicMock(return_value=builder))
-        monkeypatch.setattr(playlists_module, "TokenManager", MagicMock())
+        monkeypatch.setattr(playlist_runs_module, "PlaylistBuilder", MagicMock(return_value=builder))
+        monkeypatch.setattr(playlist_runs_module, "TokenManager", MagicMock())
         try:
             async with maker() as db:
                 db.add(_user())
@@ -291,8 +291,8 @@ class TestManualRunRechecksUnderTheLock:
     async def test_disabled_while_waiting_for_the_lock_is_refused(self, monkeypatch):
         engine, maker = await _make_db()
         builder_factory = MagicMock()
-        monkeypatch.setattr(playlists_module, "PlaylistBuilder", builder_factory)
-        monkeypatch.setattr(playlists_module, "TokenManager", MagicMock())
+        monkeypatch.setattr(playlist_runs_module, "PlaylistBuilder", builder_factory)
+        monkeypatch.setattr(playlist_runs_module, "TokenManager", MagicMock())
 
         @asynccontextmanager
         async def _lock_that_disables_the_playlist():
@@ -304,7 +304,7 @@ class TestManualRunRechecksUnderTheLock:
                 await other.commit()
             yield
 
-        monkeypatch.setattr(playlists_module, "_playlist_write_lock", _lock_that_disables_the_playlist)
+        monkeypatch.setattr(playlist_runs_module, "playlist_write_lock_or_409", _lock_that_disables_the_playlist)
 
         try:
             async with maker() as db:

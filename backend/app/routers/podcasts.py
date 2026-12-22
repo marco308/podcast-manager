@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -18,7 +17,7 @@ from app.models.playlist_podcast import PlaylistPodcast
 from app.models.podcast import Podcast
 from app.models.session import Session
 from app.rate_limit import limiter
-from app.routers._deps import spotify_client
+from app.routers._deps import PodcastId, spotify_client
 from app.routers.auth import get_current_user_id, validate_csrf_token
 from app.schemas.common import MessageResponse
 from app.schemas.playlist import DB_ID_MAX
@@ -39,10 +38,6 @@ router = APIRouter(prefix="/podcasts", tags=["Podcasts"])
 # client times out long before that — so fail fast with a 409 the UI can
 # explain, matching the playlist write lock's treatment (issue #153).
 SYNC_LOCK_WAIT_SECONDS = 5
-
-# ASCII digits only: ``str.isdigit`` also accepts characters like "²" that
-# ``int()`` then rejects.
-_NUMERIC_ID = re.compile(r"[0-9]+")
 
 
 @asynccontextmanager
@@ -66,27 +61,8 @@ async def _get_playlist_ids_for_podcast(db: AsyncSession, podcast_id: int) -> li
     return [row[0] for row in result.all()]
 
 
-async def _get_podcast_or_404(db: AsyncSession, podcast_ref: str) -> Podcast:
-    """Resolve a ``/podcasts/{podcast_id}`` path segment to a podcast.
-
-    The canonical key is the integer ``id``, matching the assignment routes
-    (``/playlists/{id}/podcasts/{podcast_id}``) — issue #248. A non-numeric
-    segment is looked up as a Spotify show ID instead, so iOS builds from
-    before the switch keep working; Spotify IDs are 22-character base62 and
-    never all digits in practice. Drop the fallback once those builds are gone.
-
-    A number too big for SQLite's INTEGER can't be a row, so it is a 404
-    rather than an OverflowError from the driver.
-    """
-    if _NUMERIC_ID.fullmatch(podcast_ref):
-        # Checked on the string first: int() refuses more than 4300 digits.
-        digits = podcast_ref.lstrip("0") or "0"
-        if len(digits) > len(str(DB_ID_MAX)) or int(digits) > DB_ID_MAX:
-            raise HTTPException(status_code=404, detail="Podcast not found")
-        result = await db.execute(select(Podcast).where(Podcast.id == int(digits)))
-    else:
-        result = await db.execute(select(Podcast).where(Podcast.spotify_id == podcast_ref))
-    podcast = result.scalar_one_or_none()
+async def _get_podcast_or_404(db: AsyncSession, podcast_id: int) -> Podcast:
+    podcast = await db.get(Podcast, podcast_id)
     if not podcast:
         raise HTTPException(status_code=404, detail="Podcast not found")
     return podcast
@@ -175,7 +151,7 @@ async def list_podcasts(
 
 @router.get("/{podcast_id}", response_model=PodcastResponse)
 async def get_podcast(
-    podcast_id: str,
+    podcast_id: PodcastId,
     user_id: int = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
 ) -> PodcastResponse:
@@ -188,7 +164,7 @@ async def get_podcast(
 
 @router.patch("/{podcast_id}", response_model=PodcastResponse)
 async def update_podcast(
-    podcast_id: str,
+    podcast_id: PodcastId,
     update_data: PodcastUpdate,
     session: Session = Depends(validate_csrf_token),
     db: AsyncSession = Depends(get_db),
@@ -222,7 +198,7 @@ async def update_podcast(
 
 @router.delete("/{podcast_id}", response_model=MessageResponse)
 async def unfollow_podcast(
-    podcast_id: str,
+    podcast_id: PodcastId,
     session: Session = Depends(validate_csrf_token),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
@@ -236,7 +212,7 @@ async def unfollow_podcast(
         return await _unfollow_podcast(podcast_id, session, db)
 
 
-async def _unfollow_podcast(podcast_id: str, session: Session, db: AsyncSession) -> dict[str, str]:
+async def _unfollow_podcast(podcast_id: int, session: Session, db: AsyncSession) -> dict[str, str]:
     podcast = await _get_podcast_or_404(db, podcast_id)
 
     # Unfollow from Spotify

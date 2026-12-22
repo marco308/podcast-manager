@@ -180,6 +180,22 @@ class TestAccessLog:
         assert "42" not in payload["message"]
         assert "secret" not in json.dumps(payload)
 
+    @pytest.mark.parametrize(
+        ("header", "logged"),
+        [
+            ("ios/1.0 (14)", "ios/1.0 (14)"),
+            (None, None),
+            ("", None),
+            ('ios/1.0" injected="yes', None),
+            ("ios/" + "1" * 200, None),
+        ],
+    )
+    def test_client_version_is_logged_only_when_it_looks_like_one(self, client, caplog, header, logged):
+        with caplog.at_level(logging.INFO, logger=HTTP_LOGGER):
+            client.get("/api/playlists/42", headers={} if header is None else {"X-Client-Version": header})
+        [record] = _records(caplog, HTTP_LOGGER)
+        assert json.loads(JsonFormatter().format(record)).get("client_version") == logged
+
     def test_unmatched_path(self, client, caplog):
         with caplog.at_level(logging.INFO, logger=HTTP_LOGGER):
             client.get("/no/such/thing")
