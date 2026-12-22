@@ -11,7 +11,11 @@ struct AddPodcastsSheet: View {
     @State private var selectedIds: Set<Int> = []
     @State private var isLoading = true
     @State private var isAdding = false
+    /// The list couldn't be loaded; replaces it, with a Retry.
     @State private var error: String?
+    /// The add was refused; shown over the list, which keeps its selection
+    /// so the user can try again (issue #440).
+    @State private var addError: String?
     @State private var searchText = ""
 
     private var filteredPodcasts: [Podcast] {
@@ -56,6 +60,16 @@ struct AddPodcastsSheet: View {
             }
             .task {
                 await loadAvailablePodcasts()
+            }
+            .alert("Couldn't Add Podcasts", isPresented: .init(
+                get: { addError != nil },
+                set: { if !$0 { addError = nil } }
+            )) {
+                Button("OK") { addError = nil }
+            } message: {
+                if let addError {
+                    Text(addError)
+                }
             }
         }
     }
@@ -125,7 +139,7 @@ struct AddPodcastsSheet: View {
             await onAdded()
             dismiss()
         } catch {
-            self.error = error.localizedDescription
+            addError = error.localizedDescription
         }
         isAdding = false
     }

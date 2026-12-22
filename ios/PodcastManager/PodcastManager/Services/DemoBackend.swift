@@ -136,7 +136,7 @@ actor DemoBackend {
         )
         if !draft.isSleep {
             // Like the server: random overrides only make sense on sleep.
-            for key in overrides.keys where key.playlistId == id && overrides[key]?.pickFrom == PlaylistKind.sleepPickFrom {
+            for key in overrides.keys where key.playlistId == id && overrides[key]?.pickFrom == .random {
                 overrides[key]?.pickFrom = nil
                 if overrides[key] == AssignmentOverride() { overrides[key] = nil }
             }
@@ -180,7 +180,7 @@ actor DemoBackend {
         guard (0...AssignmentOverride.episodeLimitMax).contains(draft.defaultEpisodeLimit) else {
             throw APIError.httpError(422, "Episode limit must be between 0 and \(AssignmentOverride.episodeLimitMax)")
         }
-        if draft.defaultPickFrom == PlaylistKind.sleepPickFrom && !draft.isSleep {
+        if draft.defaultPickFrom == .random && !draft.isSleep {
             throw APIError.httpError(422, "A random pick is only available on sleep playlists")
         }
         guard let link = draft.spotifyPlaylistId,
@@ -265,10 +265,10 @@ actor DemoBackend {
         if let limit = override.episodeLimit, !(0...AssignmentOverride.episodeLimitMax).contains(limit) {
             throw APIError.httpError(422, "Episode limit must be between 0 and \(AssignmentOverride.episodeLimitMax)")
         }
-        if let pick = override.pickFrom, !["newest", "oldest", "random"].contains(pick) {
+        if let pick = override.pickFrom, !PickFrom.known.contains(pick) {
             throw APIError.httpError(422, "Input should be 'newest', 'oldest' or 'random'")
         }
-        if override.pickFrom == PlaylistKind.sleepPickFrom,
+        if override.pickFrom == .random,
            playlists.first(where: { $0.id == playlistId })?.isSleep != true {
             throw APIError.httpError(422, "A random pick is only available on sleep playlists")
         }
@@ -403,11 +403,11 @@ actor DemoBackend {
     /// the playlist default.
     private func rule(for podcast: Podcast, in playlist: Playlist) -> AssignmentRule {
         let override = overrides[AssignmentKey(playlistId: playlist.id, podcastId: podcast.id)]
-        let pick: (String, String)
+        let pick: (PickFrom, String)
         if let pickFrom = override?.pickFrom {
             pick = (pickFrom, "override")
         } else if podcast.isSequential && !playlist.isSleep {
-            pick = ("oldest", "sequential")
+            pick = (.oldest, "sequential")
         } else {
             pick = (playlist.defaultPickFrom, "playlist")
         }
@@ -530,22 +530,22 @@ private struct DemoData {
         playlists = [
             Playlist(
                 id: 1, name: "Morning Commute", isEnabled: true,
-                defaultEpisodeLimit: 1, defaultPickFrom: "newest",
-                arrangement: "by_date", dateDirection: "newest_first",
+                defaultEpisodeLimit: 1, defaultPickFrom: .newest,
+                arrangement: .byDate, dateDirection: .newestFirst,
                 spotifyPlaylistId: nil, lastUpdatedAt: iso(lastDailyRun),
                 createdAt: created, podcastCount: 0
             ),
             Playlist(
                 id: 2, name: "Deep Dives", isEnabled: true,
-                defaultEpisodeLimit: 2, defaultPickFrom: "newest",
-                arrangement: "by_position", dateDirection: "newest_first",
+                defaultEpisodeLimit: 2, defaultPickFrom: .newest,
+                arrangement: .byPosition, dateDirection: .newestFirst,
                 spotifyPlaylistId: nil, lastUpdatedAt: iso(lastDailyRun),
                 createdAt: created, podcastCount: 0
             ),
             Playlist(
                 id: 3, name: "Weekend Stories", isEnabled: false,
-                defaultEpisodeLimit: 0, defaultPickFrom: "oldest",
-                arrangement: "by_position", dateDirection: "newest_first",
+                defaultEpisodeLimit: 0, defaultPickFrom: .oldest,
+                arrangement: .byPosition, dateDirection: .newestFirst,
                 spotifyPlaylistId: nil, lastUpdatedAt: nil,
                 createdAt: created, podcastCount: 0
             ),

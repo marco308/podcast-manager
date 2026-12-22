@@ -6,20 +6,16 @@ struct Playlist: Codable, Identifiable, Hashable {
     let isEnabled: Bool
     /// Default episodes per podcast: 0 = all unplayed, n >= 1 = at most n.
     let defaultEpisodeLimit: Int
-    /// Which end of a show's episodes to take from: "newest" | "oldest", or
-    /// "random" on a sleep playlist.
-    let defaultPickFrom: String
-    /// How contributions are assembled: "by_position" | "by_date" | "shuffle".
-    let arrangement: String
-    /// Only used when arrangement is "by_date": "newest_first" | "oldest_first".
-    let dateDirection: String
+    let defaultPickFrom: PickFrom
+    let arrangement: Arrangement
+    let dateDirection: DateDirection
     let spotifyPlaylistId: String?
     let lastUpdatedAt: String?
     let createdAt: String
     let podcastCount: Int
-    /// "standard" | "sleep" (issue #331). Optional: servers before sleep
-    /// playlists don't send it, and those playlists are all standard.
-    var kind: String? = nil
+    /// Optional: servers before sleep playlists (issue #331) don't send it,
+    /// and those playlists are all standard.
+    var kind: PlaylistKind? = nil
     /// Outcome of the last build (issue #246): "success", "partial" (written
     /// from incomplete data) or "failed" (left unchanged), with a short
     /// reason. Optional: older servers don't send them.
@@ -37,7 +33,7 @@ struct Playlist: Codable, Identifiable, Hashable {
     }
 
     /// A sleep playlist plays only episodes already finished.
-    var isSleep: Bool { kind == PlaylistKind.sleep }
+    var isSleep: Bool { kind == .sleep }
 
     /// e.g. "All unplayed", "Latest only · newest", "Up to 3 · oldest".
     var ruleSummary: String {
@@ -52,37 +48,20 @@ struct Playlist: Codable, Identifiable, Hashable {
 
     var arrangementLabel: String {
         switch arrangement {
-        case "by_date":
-            return dateDirection == "oldest_first" ? "By date, oldest first" : "By date, newest first"
-        case "shuffle":
-            return "Shuffled"
-        default:
-            return "Podcast order"
+        case .byPosition: return "Podcast order"
+        case .byDate: return "By date, \(dateDirection.label)"
+        case .shuffle: return "Shuffled"
+        case .unknown: return arrangement.label
         }
     }
 }
 
-/// Playlist kinds and the values a sleep playlist starts from
-/// (docs/design/sleep-playlists.md).
-enum PlaylistKind {
-    static let standard = "standard"
-    static let sleep = "sleep"
-    static let sleepArrangement = "shuffle"
-    static let sleepPickFrom = "random"
-    static let sleepEpisodeLimit = 10
-}
-
 /// Shared phrasing for playlist defaults and resolved assignment rules. A
 /// sleep playlist's episodes are already played, so it says "played".
-func episodeRuleSummary(limit: Int, pickFrom: String, sleep: Bool = false) -> String {
-    let direction = switch pickFrom {
-    case "oldest": "oldest"
-    case "random": "random"
-    default: "newest"
-    }
+func episodeRuleSummary(limit: Int, pickFrom: PickFrom, sleep: Bool = false) -> String {
     // The direction is shown even when unlimited: it still sets the order the
     // show's episodes are listened to within its group (matches the web UI).
-    return "\(episodeLimitLabel(limit, sleep: sleep)) · \(direction)"
+    return "\(episodeLimitLabel(limit, sleep: sleep)) · \(pickFrom.label)"
 }
 
 /// "All unplayed" / "Latest only" / "Up to 3", or the sleep wording
@@ -138,16 +117,15 @@ struct PlaylistRunResult: Codable, Identifiable {
 /// /api/playlists`) and update (`PATCH /api/playlists/{id}`).
 struct PlaylistDraft: Encodable, Equatable {
     var name: String
-    /// "standard" | "sleep". Change it with `setKind(_:)`, which applies the
-    /// presets that go with it.
-    var kind: String = PlaylistKind.standard
+    /// Change it with `setKind(_:)`, which applies the presets that go with it.
+    var kind: PlaylistKind = .standard
     /// nil = no link: a new Spotify playlist is created on the first run.
     var spotifyPlaylistId: String?
     var isEnabled: Bool
     var defaultEpisodeLimit: Int
-    var defaultPickFrom: String
-    var arrangement: String
-    var dateDirection: String
+    var defaultPickFrom: PickFrom
+    var arrangement: Arrangement
+    var dateDirection: DateDirection
 
     /// Same starting values as the web form's new-playlist defaults.
     static let new = PlaylistDraft(
@@ -155,14 +133,14 @@ struct PlaylistDraft: Encodable, Equatable {
         spotifyPlaylistId: nil,
         isEnabled: true,
         defaultEpisodeLimit: 0,
-        defaultPickFrom: "newest",
-        arrangement: "by_position",
-        dateDirection: "oldest_first"
+        defaultPickFrom: .newest,
+        arrangement: .byPosition,
+        dateDirection: .oldestFirst
     )
 
     init(
         name: String, spotifyPlaylistId: String?, isEnabled: Bool, defaultEpisodeLimit: Int,
-        defaultPickFrom: String, arrangement: String, dateDirection: String
+        defaultPickFrom: PickFrom, arrangement: Arrangement, dateDirection: DateDirection
     ) {
         self.name = name
         self.spotifyPlaylistId = spotifyPlaylistId
@@ -183,24 +161,24 @@ struct PlaylistDraft: Encodable, Equatable {
             arrangement: playlist.arrangement,
             dateDirection: playlist.dateDirection
         )
-        kind = playlist.kind ?? PlaylistKind.standard
+        kind = playlist.kind ?? .standard
     }
 
-    var isSleep: Bool { kind == PlaylistKind.sleep }
+    var isSleep: Bool { kind == .sleep }
 
     /// Switch kind the way the server and the web form do: becoming a sleep
     /// playlist presets shuffle / random / 10 per show (all still editable);
     /// going back to standard turns a random pick, which only sleep allows,
     /// into newest.
-    mutating func setKind(_ newKind: String) {
+    mutating func setKind(_ newKind: PlaylistKind) {
         guard newKind != kind else { return }
         kind = newKind
-        if newKind == PlaylistKind.sleep {
-            arrangement = PlaylistKind.sleepArrangement
-            defaultPickFrom = PlaylistKind.sleepPickFrom
-            defaultEpisodeLimit = PlaylistKind.sleepEpisodeLimit
-        } else if defaultPickFrom == PlaylistKind.sleepPickFrom {
-            defaultPickFrom = "newest"
+        if newKind == .sleep {
+            arrangement = .shuffle
+            defaultPickFrom = .random
+            defaultEpisodeLimit = 10
+        } else if defaultPickFrom == .random {
+            defaultPickFrom = .newest
         }
     }
 

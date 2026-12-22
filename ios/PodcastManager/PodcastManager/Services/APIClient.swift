@@ -15,9 +15,33 @@ actor APIClient {
     /// request can reach `makeRequest`.
     private var demo: DemoBackend?
 
+    /// How often an async run is polled, and for how long (issue #439). Same
+    /// values as the web client; a run still going after the cap keeps going
+    /// on the server.
+    private let runPollInterval: Duration
+    private let runPollLimit: Duration
+
+    /// Polls in a row that may fail before we stop asking. One dropped
+    /// connection, or the app being suspended mid-request, says nothing about
+    /// the run itself.
+    private static let maxFailedPolls = 5
+
+    /// For the requests the server answers only when the work is done: a
+    /// library sync, and a run on a server that predates async runs. The
+    /// session's 30 seconds gave up while the server carried on (issue #439).
+    /// Matches the bundled nginx's `proxy_read_timeout`.
+    private static let longRequestTimeout: TimeInterval = 300
+
     /// `session` is injectable so tests can stub the network with a
-    /// `URLProtocol`; production uses the default configuration.
-    init(session: URLSession? = nil) {
+    /// `URLProtocol`, and the poll timing so they needn't wait; production
+    /// uses the defaults.
+    init(
+        session: URLSession? = nil,
+        runPollInterval: Duration = .seconds(2),
+        runPollLimit: Duration = .seconds(30 * 60)
+    ) {
+        self.runPollInterval = runPollInterval
+        self.runPollLimit = runPollLimit
         if let session {
             self.session = session
         } else {
@@ -120,7 +144,10 @@ actor APIClient {
 
     func syncPodcasts() async throws -> SyncResponse {
         if let demo { return await demo.syncPodcasts() }
-        return try await post("/api/podcasts/sync")
+        // No async version of this one, so wait for it (issue #439).
+        var request = try makeRequest(path: "/api/podcasts/sync", method: "POST")
+        request.timeoutInterval = Self.longRequestTimeout
+        return try await execute(request)
     }
 
     func updatePodcast(id: Int, isSequential: Bool) async throws -> Podcast {
@@ -161,14 +188,110 @@ actor APIClient {
         return try await get("/api/playlists/spotify-playlists")
     }
 
+    /// Run one playlist and wait for its result. Returns for an update, a
+    /// partial update and a skip, as the synchronous endpoint does; throws if
+    /// nothing was written.
     func runPlaylist(id: Int) async throws -> PlaylistRunResponse {
         if let demo { return try await demo.runPlaylist(id: id) }
-        return try await post("/api/playlists/\(id)/run")
+        switch try await startRun("/api/playlists/\(id)/run", as: PlaylistRunResponse.self) {
+        case .answered(let response):
+            return response
+        case .finished(let run):
+            guard let result = run.results?.first, result.success || result.partial == true else {
+                throw APIError.runFailed(run.message)
+            }
+            return PlaylistRunResponse(
+                message: run.message ?? "Playlist '\(result.playlistName)' updated",
+                playlistId: result.playlistId,
+                episodeCount: result.episodeCount ?? 0,
+                skipped: result.skipped,
+                partial: result.partial
+            )
+        }
     }
 
     func runAllPlaylists() async throws -> PlaylistRunAllResponse {
         if let demo { return await demo.runAllPlaylists() }
-        return try await post("/api/playlists/run-all")
+        switch try await startRun("/api/playlists/run-all", as: PlaylistRunAllResponse.self) {
+        case .answered(let response):
+            return response
+        case .finished(let run):
+            // Playlists that failed are in the results, and counted in the
+            // message; no results at all means the run itself fell over.
+            guard let results = run.results else { throw APIError.runFailed(run.message) }
+            return PlaylistRunAllResponse(message: run.message ?? "Playlists updated", results: results)
+        }
+    }
+
+    private enum RunOutcome<Response> {
+        /// The server predates async runs and answered with the result itself.
+        case answered(Response)
+        case finished(JobRun)
+    }
+
+    /// Start a manual run and wait for it to end (issue #439).
+    ///
+    /// `Prefer: respond-async` makes the server answer 202 with a run id at
+    /// once, and the run is then polled (issue #242), so a build that takes
+    /// minutes no longer looks like a timeout. A server that predates async
+    /// runs ignores the header and answers 200 when the build is done.
+    private func startRun<Response: Decodable>(
+        _ path: String, as type: Response.Type
+    ) async throws -> RunOutcome<Response> {
+        let sessionId = KeychainService.get(.sessionId)
+        var request = try makeRequest(path: path, method: "POST")
+        request.setValue("respond-async", forHTTPHeaderField: "Prefer")
+        request.timeoutInterval = Self.longRequestTimeout
+
+        let (data, response) = try await send(request)
+        guard response.statusCode == 202 else {
+            return .answered(try decoder.decode(Response.self, from: data))
+        }
+
+        let accepted = try decoder.decode(RunAccepted.self, from: data)
+        let run = try await waitForRun(id: accepted.runId, sessionId: sessionId)
+        if run.needsSignIn {
+            // The request was answered long ago, so the server couldn't send
+            // the 401 a synchronous run gets. Do what a 401 does.
+            onUnauthorized?()
+            throw APIError.unauthorized
+        }
+        return .finished(run)
+    }
+
+    /// Poll a run until it has ended. Cancelling the task stops the polling
+    /// (the run carries on); so does leaving the session it was started in, or
+    /// a late poll's 401 would end the session or demo the user moved on to.
+    private func waitForRun(id: Int, sessionId: String?) async throws -> JobRun {
+        let clock = ContinuousClock()
+        let deadline = clock.now + runPollLimit
+        var failedPolls = 0
+        while true {
+            let currentSession = KeychainService.get(.sessionId)
+            guard demo == nil, currentSession == nil || currentSession == sessionId else { throw CancellationError() }
+            do {
+                // Signed out, or the phone is locked and the Keychain with it.
+                // Asking without the cookie would get a 401, which signs the
+                // user out, so count it as a failed poll instead.
+                if currentSession == nil { throw URLError(.userAuthenticationRequired) }
+                let run: JobRun = try await get("/api/jobs/runs/\(id)")
+                if run.status != "running" { return run }
+                failedPolls = 0
+            } catch where Self.mayPassOnRetry(error) {
+                failedPolls += 1
+                if failedPolls >= Self.maxFailedPolls { throw APIError.runOutcomeUnknown }
+            }
+            if clock.now >= deadline { throw APIError.runOutcomeUnknown }
+            try await Task.sleep(for: runPollInterval)
+        }
+    }
+
+    /// Whether a failed poll is worth repeating: the network or the server
+    /// had a bad moment, rather than refusing the request.
+    private static func mayPassOnRetry(_ error: Error) -> Bool {
+        if error.isCancellation { return false }
+        if case APIError.httpError(let code, _) = error { return code == 429 || code >= 500 }
+        return error is URLError
     }
 
     // MARK: - Playlist Podcasts
@@ -203,7 +326,7 @@ actor APIClient {
         // "clear" and an absent key as "leave alone".
         let body: [String: Any] = [
             "episode_limit": override.episodeLimit.map { $0 as Any } ?? NSNull(),
-            "pick_from": override.pickFrom.map { $0 as Any } ?? NSNull(),
+            "pick_from": override.pickFrom.map { $0.rawValue as Any } ?? NSNull(),
         ]
         return try await patch("/api/playlists/\(playlistId)/podcasts/\(podcastId)", body: body)
     }
@@ -284,6 +407,9 @@ actor APIClient {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        // Lets the server see which app versions are still in use, so its
+        // code for old ones can be removed in time (issue #446).
+        request.setValue("ios/\(AppVersion.label)", forHTTPHeaderField: "X-Client-Version")
 
         // Add session cookie
         if let sessionId = KeychainService.get(.sessionId) {
@@ -298,7 +424,13 @@ actor APIClient {
         return request
     }
 
-    private func execute<T: Decodable>(_ request: URLRequest, isCsrfRetry: Bool = false) async throws -> T {
+    private func execute<T: Decodable>(_ request: URLRequest) async throws -> T {
+        let (data, _) = try await send(request)
+        return try decoder.decode(T.self, from: data)
+    }
+
+    /// Send a request and return any 2xx answer; everything else throws.
+    private func send(_ request: URLRequest, isCsrfRetry: Bool = false) async throws -> (Data, HTTPURLResponse) {
         let (data, response) = try await session.data(for: request)
 
         guard let httpResponse = response as? HTTPURLResponse else {
@@ -331,13 +463,13 @@ actor APIClient {
             {
                 var retry = request
                 retry.setValue(freshToken, forHTTPHeaderField: "X-CSRF-Token")
-                return try await execute(retry, isCsrfRetry: true)
+                return try await send(retry, isCsrfRetry: true)
             }
 
             throw APIError.httpError(httpResponse.statusCode, message)
         }
 
-        return try decoder.decode(T.self, from: data)
+        return (data, httpResponse)
     }
 }
 
@@ -347,6 +479,11 @@ enum APIError: LocalizedError {
     case invalidResponse
     case unauthorized
     case httpError(Int, String)
+    /// An async run ended without updating anything; the server's reason, if
+    /// it gave one (issue #439).
+    case runFailed(String?)
+    /// We stopped waiting for a run that may well still succeed.
+    case runOutcomeUnknown
 
     var isUnauthorized: Bool {
         if case .unauthorized = self { return true }
@@ -365,7 +502,19 @@ enum APIError: LocalizedError {
             return "Session expired. Please log in again."
         case .httpError(let code, let message):
             return "Error \(code): \(message)"
+        case .runFailed(let message):
+            return message ?? "The update didn't finish. Check Run History in the web app for details."
+        case .runOutcomeUnknown:
+            return "The update may still be running on the server. Refresh later to see how it went."
         }
+    }
+}
+
+extension Error {
+    /// The task was cancelled (a screen closed, a refresh was superseded), so
+    /// there is nothing to tell the user.
+    var isCancellation: Bool {
+        self is CancellationError || (self as? URLError)?.code == .cancelled
     }
 }
 

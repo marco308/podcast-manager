@@ -18,13 +18,10 @@ struct AssignmentRuleSheet: View {
         case inherit, all, latest, custom
     }
 
-    private enum PickChoice: Hashable {
-        case inherit, newest, oldest, random
-    }
-
     @State private var limitChoice: LimitChoice
     @State private var customLimit: Int
-    @State private var pickChoice: PickChoice
+    /// nil inherits.
+    @State private var pickChoice: PickFrom?
     @State private var isSequential: Bool
     @State private var isSaving = false
     @State private var error: String?
@@ -51,12 +48,7 @@ struct AssignmentRuleSheet: View {
         default: _limitChoice = State(initialValue: .custom)
         }
         _customLimit = State(initialValue: max(2, override.episodeLimit ?? 2))
-        switch override.pickFrom {
-        case "newest": _pickChoice = State(initialValue: .newest)
-        case "oldest": _pickChoice = State(initialValue: .oldest)
-        case "random": _pickChoice = State(initialValue: .random)
-        default: _pickChoice = State(initialValue: .inherit)
-        }
+        _pickChoice = State(initialValue: override.pickFrom)
         _isSequential = State(initialValue: podcast.isSequential)
     }
 
@@ -80,7 +72,7 @@ struct AssignmentRuleSheet: View {
                     Section {
                         Button("Use Playlist Defaults") {
                             limitChoice = .inherit
-                            pickChoice = .inherit
+                            pickChoice = nil
                         }
                     }
                 }
@@ -148,13 +140,18 @@ struct AssignmentRuleSheet: View {
     private var takeFromSection: some View {
         Section {
             Picker("Take from", selection: $pickChoice) {
-                Text("Default (\(inheritedPickFrom)\(isSequential && !playlist.isSleep ? ", sequential" : ""))")
-                    .tag(PickChoice.inherit)
-                Text("Newest").tag(PickChoice.newest)
-                Text("Oldest").tag(PickChoice.oldest)
+                Text("Default (\(inheritedPickFrom.label)\(isSequential && !playlist.isSleep ? ", sequential" : ""))")
+                    .tag(PickFrom?.none)
+                Text("Newest").tag(PickFrom?.some(.newest))
+                Text("Oldest").tag(PickFrom?.some(.oldest))
                 // Only a sleep playlist accepts a random pick (the server 422s it elsewhere).
                 if playlist.isSleep || pickChoice == .random {
-                    Text("Random").tag(PickChoice.random)
+                    Text("Random").tag(PickFrom?.some(.random))
+                }
+                // Set by a newer client; keep it selectable so saving
+                // something else doesn't quietly drop it (issue #445).
+                if let pick = originalOverride.pickFrom, !PickFrom.known.contains(pick) {
+                    Text(pick.label).tag(PickFrom?.some(pick))
                 }
             }
             .pickerStyle(.inline)
@@ -185,13 +182,7 @@ struct AssignmentRuleSheet: View {
         case .latest: 1
         case .custom: customLimit
         }
-        let pick: String? = switch pickChoice {
-        case .inherit: nil
-        case .newest: "newest"
-        case .oldest: "oldest"
-        case .random: "random"
-        }
-        return AssignmentOverride(episodeLimit: limit, pickFrom: pick)
+        return AssignmentOverride(episodeLimit: limit, pickFrom: pickChoice)
     }
 
     private var hasChanges: Bool {
@@ -200,15 +191,15 @@ struct AssignmentRuleSheet: View {
 
     /// The direction an un-overridden row gets, as `resolve_rule` decides it.
     /// A sleep playlist ignores the sequential hint (issue #331).
-    private var inheritedPickFrom: String {
-        isSequential && !playlist.isSleep ? "oldest" : playlist.defaultPickFrom
+    private var inheritedPickFrom: PickFrom {
+        isSequential && !playlist.isSleep ? .oldest : playlist.defaultPickFrom
     }
 
     private var resolvedLimit: Int {
         newOverride.episodeLimit ?? playlist.defaultEpisodeLimit
     }
 
-    private var resolvedPickFrom: String {
+    private var resolvedPickFrom: PickFrom {
         newOverride.pickFrom ?? inheritedPickFrom
     }
 

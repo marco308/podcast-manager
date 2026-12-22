@@ -3,6 +3,9 @@ import SwiftUI
 struct PlaylistsScreen: View {
     @State private var playlists: [Playlist] = []
     @State private var isLoading = true
+    /// Once true, a failed reload keeps what is on screen and says so in the
+    /// toast instead of replacing it with the error view (issue #440).
+    @State private var hasLoaded = false
     @State private var isRunningAll = false
     @State private var error: String?
     @State private var statusMessage: String?
@@ -52,6 +55,7 @@ struct PlaylistsScreen: View {
                         }
                     }
                     .disabled(isRunningAll)
+                    .accessibilityLabel(isRunningAll ? "Running all playlists" : "Run all playlists")
                 }
             }
             .sheet(isPresented: $showingCreateSheet) {
@@ -67,27 +71,7 @@ struct PlaylistsScreen: View {
             .refreshable {
                 await loadPlaylists()
             }
-            .overlay(alignment: .bottom) {
-                if let statusMessage {
-                    Text(statusMessage)
-                        .font(.footnote.bold())
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .background(.ultraThinMaterial)
-                        .clipShape(Capsule())
-                        .padding(.bottom, 8)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                        .task(id: statusMessage) {
-                            // Keyed on the message so a replacement toast
-                            // restarts the timer instead of inheriting the
-                            // dying one (issue #181).
-                            try? await Task.sleep(for: .seconds(3))
-                            if !Task.isCancelled {
-                                withAnimation { self.statusMessage = nil }
-                            }
-                        }
-                }
-            }
+            .statusToast($statusMessage)
         }
     }
 
@@ -127,8 +111,14 @@ struct PlaylistsScreen: View {
             let response = try await APIClient.shared.fetchPlaylists()
             playlists = response.items
             error = nil
+            hasLoaded = true
         } catch {
-            self.error = error.localizedDescription
+            guard !error.isCancellation else { return }
+            if hasLoaded {
+                withAnimation { statusMessage = "Couldn't refresh playlists: \(error.localizedDescription)" }
+            } else {
+                self.error = error.localizedDescription
+            }
         }
         isLoading = false
     }
@@ -156,9 +146,7 @@ struct PlaylistsScreen: View {
                 identifier: "playlist-run-\(playlist.id)"
             )
         } catch {
-            withAnimation {
-                statusMessage = "Failed: \(error.localizedDescription)"
-            }
+            showRunError(error)
         }
     }
 
@@ -178,10 +166,20 @@ struct PlaylistsScreen: View {
                 identifier: "playlist-run-all"
             )
         } catch {
-            withAnimation {
+            showRunError(error)
+        }
+        isRunningAll = false
+    }
+
+    private func showRunError(_ error: Error) {
+        guard !error.isCancellation else { return }
+        withAnimation {
+            // Losing track of a run doesn't mean it failed (issue #439).
+            if case APIError.runOutcomeUnknown = error {
+                statusMessage = error.localizedDescription
+            } else {
                 statusMessage = "Failed: \(error.localizedDescription)"
             }
         }
-        isRunningAll = false
     }
 }

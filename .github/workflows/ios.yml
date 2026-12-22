@@ -1,0 +1,66 @@
+name: iOS
+
+# Runs the PodcastManagerTests target (issue #442). In its own workflow rather
+# than ci.yml because a macOS runner is slow, so it only runs for iOS changes.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+  pull_request:
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: iOS tests
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ios/PodcastManager
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          # project.yml includes the gitignored Local.yml and xcodegen fails
+          # when it is missing; an empty override is enough for the simulator.
+          echo '{}' > Local.yml
+          xcodegen generate
+
+      # The runner image decides which simulators exist, so take an iPhone on
+      # the newest iOS it has instead of naming a model that will disappear.
+      - name: Pick a simulator
+        run: |
+          udid=$(xcrun simctl list devices available --json | jq -er '
+            [.devices | to_entries[]
+              | select(.key | contains("SimRuntime.iOS-"))
+              | (.key | split("iOS-")[1] | split("-") | map(tonumber)) as $version
+              | .value[] | select(.name | startswith("iPhone"))
+              | {version: $version, udid}]
+            | max_by(.version).udid')
+          echo "SIMULATOR=$udid" >> "$GITHUB_ENV"
+
+      # Unlike the CodeQL build this one is signed (ad hoc, no team needed):
+      # an unsigned app can't use the Keychain, which the tests do.
+      - name: Run tests
+        run: |
+          xcodebuild test \
+            -project PodcastManager.xcodeproj \
+            -scheme PodcastManager \
+            -destination "id=$SIMULATOR"
