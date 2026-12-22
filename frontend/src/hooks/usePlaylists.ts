@@ -42,12 +42,17 @@ export function usePlaylist(playlistId: number) {
   });
 }
 
-// Hook to get podcasts for a playlist
-export function usePlaylistPodcasts(playlistId: number) {
+// Hook to get podcasts for a playlist. `alwaysRefetch` re-reads them on mount
+// even when the cached copy still counts as fresh.
+export function usePlaylistPodcasts(
+  playlistId: number,
+  { alwaysRefetch = false }: { alwaysRefetch?: boolean } = {}
+) {
   return useQuery({
     queryKey: playlistKeys.podcasts(playlistId),
     queryFn: () => playlistsApi.getPodcasts(playlistId),
     enabled: !!playlistId,
+    refetchOnMount: alwaysRefetch ? 'always' : true,
   });
 }
 
