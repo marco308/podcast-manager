@@ -190,9 +190,13 @@ def test_023_drops_orphans_and_keeps_everything_else(tmp_path: Path) -> None:
             "VALUES (1, 'me', 'a', 'r', '2099-01-01 00:00:00')"
         )
         conn.executemany(
-            "INSERT INTO playlists (id, user_id, name, is_enabled) VALUES (?, ?, 'P', 1)", [(1, 1), (2, 99)]
+            "INSERT INTO playlists (id, user_id, name, is_enabled, default_episode_limit, default_pick_from, arrangement, date_direction) "
+            "VALUES (?, ?, 'P', 1, 0, 'newest', 'by_position', 'oldest_first')",
+            [(1, 1), (2, 99)],
         )
-        conn.execute("INSERT INTO podcasts (id, spotify_id, name) VALUES (1, 's1', 'Show')")
+        conn.execute(
+            "INSERT INTO podcasts (id, spotify_id, name, total_episodes, is_sequential) VALUES (1, 's1', 'Show', 0, 0)"
+        )
         conn.executemany(
             "INSERT INTO playlist_podcasts (playlist_id, podcast_id) VALUES (?, ?)", [(1, 1), (2, 1), (1, 77)]
         )
@@ -216,8 +220,13 @@ def test_migrating_a_table_does_not_cascade(tmp_path: Path) -> None:
             "INSERT INTO users (id, spotify_id, access_token, refresh_token, token_expires_at) "
             "VALUES (1, 'me', 'a', 'r', '2099-01-01 00:00:00')"
         )
-        conn.execute("INSERT INTO playlists (id, user_id, name, is_enabled) VALUES (1, 1, 'P', 1)")
-        conn.execute("INSERT INTO podcasts (id, spotify_id, name) VALUES (1, 's1', 'Show')")
+        conn.execute(
+            "INSERT INTO playlists (id, user_id, name, is_enabled, default_episode_limit, default_pick_from, arrangement, date_direction) "
+            "VALUES (1, 1, 'P', 1, 0, 'newest', 'by_position', 'oldest_first')"
+        )
+        conn.execute(
+            "INSERT INTO podcasts (id, spotify_id, name, total_episodes, is_sequential) VALUES (1, 's1', 'Show', 0, 0)"
+        )
         conn.execute("INSERT INTO playlist_podcasts (playlist_id, podcast_id) VALUES (1, 1)")
         conn.commit()
 
