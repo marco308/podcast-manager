@@ -66,9 +66,9 @@ async def test_refreshed_token_is_used_by_every_later_batch():
 
     callback = AsyncMock(return_value="fresh")
     async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
-        service = SpotifyService(access_token="stale", client=client)
+        service = SpotifyService(access_token="stale", client=client, on_unauthorized=callback)
         uris = [f"spotify:episode:{i}" for i in range(250)]
-        await service.replace_playlist_items("p1", uris, on_unauthorized=callback)
+        await service.replace_playlist_items("p1", uris)
 
     callback.assert_awaited_once_with("stale")
     assert seen == [

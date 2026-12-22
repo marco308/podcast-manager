@@ -2,15 +2,15 @@
 
 Every route that calls Spotify gets its client from :func:`spotify_client`,
 so they all share the same token handling: a token fresh from
-:class:`TokenManager` (refreshed just in time, under the per-user lock), the
-manager itself for 401 recovery (``on_unauthorized=token_manager.force_refresh``),
-and one answer when the stored sign-in is unusable (it can't be read, or Spotify
+:class:`TokenManager` (refreshed just in time, under the per-user lock), 401
+recovery on every call, and one answer when the stored sign-in is unusable (it can't be read, or Spotify
 no longer accepts it), whether that shows up on the first token read or inside a
 401 retry.
 """
 
 import logging
 
+import httpx
 from fastapi import HTTPException, Request
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import Response
@@ -94,11 +94,10 @@ class RequestTokenManager:
             raise await sign_out_for_reauth(self._db, self._user_id, e) from None
 
 
-async def spotify_client(db: AsyncSession, user_id: int) -> tuple[SpotifyService, RequestTokenManager]:
-    """A Spotify client with a fresh token, plus the manager for 401 recovery.
+async def spotify_client(db: AsyncSession, user_id: int) -> SpotifyService:
+    """A Spotify client with a fresh token that recovers from a 401 by itself.
 
-    Pass ``on_unauthorized=token_manager.force_refresh`` to every call. A
-    route that catches broad exceptions around those calls must let
+    A route that catches broad exceptions around its calls must let
     :class:`ReauthRequired` through.
 
     The client gives up on a 429 sooner than a job's would
@@ -107,7 +106,17 @@ async def spotify_client(db: AsyncSession, user_id: int) -> tuple[SpotifyService
 
     Raises:
         ReauthRequired: the stored sign-in can't be read, or has expired.
+        HTTPException: 502 when the token needed refreshing and Spotify
+            couldn't be reached. The sign-in may still be good, so it stays.
     """
     token_manager = RequestTokenManager(db, user_id)
-    token = await token_manager.get_token()
-    return SpotifyService(access_token=token, max_retry_after=REQUEST_MAX_RETRY_AFTER_SECONDS), token_manager
+    try:
+        token = await token_manager.get_token()
+    except httpx.HTTPError as e:
+        logger.warning(f"Refreshing the Spotify token failed: {e}")
+        raise HTTPException(status_code=502, detail="Could not reach Spotify. Please try again.") from None
+    return SpotifyService(
+        access_token=token,
+        max_retry_after=REQUEST_MAX_RETRY_AFTER_SECONDS,
+        on_unauthorized=token_manager.force_refresh,
+    )

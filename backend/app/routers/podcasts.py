@@ -146,8 +146,9 @@ async def list_podcasts(
     total_result = await db.execute(count_query)
     total = total_result.scalar() or 0
 
-    # Get paginated results
-    query = query.order_by(Podcast.name).offset(offset).limit(limit)
+    # Get paginated results. Names aren't unique, so the id settles ties: without
+    # it a page boundary between two of the same name can repeat or skip a show.
+    query = query.order_by(Podcast.name, Podcast.id).offset(offset).limit(limit)
     result = await db.execute(query)
     podcasts = result.scalars().all()
 
@@ -239,9 +240,9 @@ async def _unfollow_podcast(podcast_id: str, session: Session, db: AsyncSession)
     podcast = await _get_podcast_or_404(db, podcast_id)
 
     # Unfollow from Spotify
-    spotify, token_manager = await spotify_client(db, session.user_id)
+    spotify = await spotify_client(db, session.user_id)
     try:
-        await spotify.unfollow_show(podcast.spotify_id, on_unauthorized=token_manager.force_refresh)
+        await spotify.unfollow_show(podcast.spotify_id)
     except httpx.HTTPError as e:
         logger.exception(f"Failed to unfollow podcast {podcast.spotify_id} on Spotify: {e}")
         raise HTTPException(
@@ -278,11 +279,11 @@ async def sync_podcasts(
     other walk — and a sync already in flight is rejected rather than queued,
     because the second walk would do the same work twice.
     """
-    spotify, token_manager = await spotify_client(db, session.user_id)
+    spotify = await spotify_client(db, session.user_id)
 
     async with _library_sync_lock("A library sync is already running. Please try again shortly."):
         try:
-            result = await sync_library(db, spotify, on_unauthorized=token_manager.force_refresh)
+            result = await sync_library(db, spotify)
             await db.commit()  # persist before the response is sent (see get_db)
         except httpx.HTTPError as e:
             # A partial walk reconciles nothing; get_db rolls the upserts back.

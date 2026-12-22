@@ -21,7 +21,20 @@ logger = logging.getLogger(__name__)
 SPOTIFY_API_BASE = "https://api.spotify.com/v1"
 SPOTIFY_TOKEN_URL = "https://accounts.spotify.com/api/token"
 
+# Per-phase httpx timeout. Spotify can take several seconds over a page of
+# episodes with resume points, longer than httpx's own 5s default.
+HTTP_TIMEOUT = httpx.Timeout(15.0, connect=5.0)
+
 MAX_RETRIES = 3
+
+# Failures that say nothing about the request itself, so the same request can
+# simply be sent again (issue #434). Only for methods that are safe to repeat:
+# a POST that timed out may have gone through, and creating a playlist or
+# appending to one twice leaves duplicates.
+TRANSIENT_STATUSES = frozenset({500, 502, 503, 504})
+IDEMPOTENT_METHODS = frozenset({"GET", "PUT", "DELETE"})
+# Pause before the first such retry; doubles for each one after it.
+TRANSIENT_RETRY_DELAY_SECONDS = 1.0
 
 # Sliding-window soft throttle. We track the last 30 seconds of request
 # timestamps and, once the window is full, wait for the oldest surplus
@@ -55,6 +68,10 @@ REQUEST_MAX_RETRY_AFTER_SECONDS = 10
 # single-process assumption as the locks in ``jobs/locks.py``.
 _shared_request_timestamps: deque[float] = deque()
 
+# The ``fields`` mask for a playlist's items: just enough to spot played ones.
+_ENTRY_FIELDS = "(uri,resume_point(fully_played))"
+PLAYLIST_ITEMS_FIELDS = f"items(item{_ENTRY_FIELDS},track{_ENTRY_FIELDS}),next,total"
+
 # A multi-batch playlist replace that fails after its first write is retried
 # once as a whole (see ``replace_playlist_items``).
 REPLACE_PLAYLIST_ATTEMPTS = 2
@@ -67,6 +84,24 @@ class CleanupBudgetExceeded(Exception):
     sleep for minutes; the scheduler catches this and finalises the run
     with a clear SyncLog entry (issue #89).
     """
+
+
+class PlaylistTruncatedError(Exception):
+    """A multi-batch replace failed after it had overwritten the playlist.
+
+    Spotify has no transactional replace, so the playlist holds only the
+    batches written so far. Raised ``from`` the error that stopped it.
+    """
+
+
+def playlist_entry_content(entry: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The episode or track in a playlist entry, or None if it is unavailable."""
+    return ((entry or {}).get("item") or (entry or {}).get("track")) or None
+
+
+def new_http_client() -> httpx.AsyncClient:
+    """An httpx client set up for Spotify; every client is made here."""
+    return httpx.AsyncClient(timeout=HTTP_TIMEOUT)
 
 
 def _is_invalid_grant(response: httpx.Response) -> bool:
@@ -104,6 +139,7 @@ class SpotifyService:
         client: httpx.AsyncClient | None = None,
         *,
         max_retry_after: int = MAX_RETRY_AFTER_SECONDS,
+        on_unauthorized: Callable[[str | None], Awaitable[str]] | None = None,
     ) -> None:
         """Initialize Spotify service.
 
@@ -113,6 +149,11 @@ class SpotifyService:
             max_retry_after: Longest 429 ``Retry-After`` (seconds) to sleep
                 through before giving up. Request paths pass
                 :data:`REQUEST_MAX_RETRY_AFTER_SECONDS`.
+            on_unauthorized: Optional 401 recovery for every call made through
+                this instance, usually ``TokenManager.force_refresh``. Takes
+                the rejected token (``None`` if none was sent) and returns a
+                new one. Covers a token that expires, or is revoked, between
+                the caller's check and the request (issue #89).
         """
         self._access_token = access_token
         self._settings = get_settings()
@@ -120,6 +161,7 @@ class SpotifyService:
         self._owns_client = False
 
         self._max_retry_after = max_retry_after
+        self._on_unauthorized = on_unauthorized
 
         # Sliding-window throttle state (issue #89, PR2): one window for the
         # whole process, see ``_shared_request_timestamps``. The call counter
@@ -130,7 +172,7 @@ class SpotifyService:
     async def __aenter__(self) -> "SpotifyService":
         """Enter async context manager, creating a shared client if needed."""
         if self._client is None:
-            self._client = httpx.AsyncClient()
+            self._client = new_http_client()
             self._owns_client = True
         return self
 
@@ -221,16 +263,18 @@ class SpotifyService:
         method: str,
         url: str,
         *,
-        on_unauthorized: Callable[[str | None], Awaitable[str]] | None = None,
         cleanup_mode: bool = False,
         **kwargs,
     ) -> httpx.Response:
-        """Make an HTTP request with automatic retry on 429 rate limit.
+        """Make an HTTP request, retrying rate limits and transient failures.
 
         Issues at most MAX_RETRIES attempts in total (one initial request plus
-        MAX_RETRIES - 1 retries), respecting Spotify's Retry-After header.
+        MAX_RETRIES - 1 retries). A 429 is retried after Spotify's Retry-After.
+        A network error or a :data:`TRANSIENT_STATUSES` answer is retried after
+        a short, growing pause, but only for :data:`IDEMPOTENT_METHODS`
+        (issue #434). Every attempt counts towards ``api_calls_used``.
 
-        If ``on_unauthorized`` is provided and the server responds 401, the
+        If the instance has ``on_unauthorized`` and the server responds 401, the
         callback is invoked with the rejected token to obtain a fresh bearer
         token, the ``Authorization`` header on the request is rewritten, and
         the request is retried **once** (not part of the normal retry loop).
@@ -252,10 +296,6 @@ class SpotifyService:
             client: The httpx client to use.
             method: HTTP method (GET, POST, PUT, DELETE).
             url: Request URL.
-            on_unauthorized: Optional async callback that takes the rejected
-                token (``None`` if none was sent) and returns a new bearer
-                token. Used to recover from token expiry that happens
-                between the in-memory check and the API call (issue #89).
             cleanup_mode: When True, bail out on long Retry-After waits
                 instead of sleeping.
             **kwargs: Additional arguments passed to the request.
@@ -267,9 +307,25 @@ class SpotifyService:
             CleanupBudgetExceeded: ``cleanup_mode=True`` and Spotify
                 returned 429 with Retry-After above the cleanup limit.
         """
-        response = await self._issue_request(client, method, url, **kwargs)
-        for attempt in range(MAX_RETRIES - 1):
-            if response.status_code != 429:
+        can_repeat = method.upper() in IDEMPOTENT_METHODS
+        attempt = 1
+        while True:
+            last_attempt = attempt >= MAX_RETRIES
+            try:
+                response = await self._issue_request(client, method, url, **kwargs)
+            except httpx.TransportError as e:
+                if last_attempt or not can_repeat:
+                    raise
+                await self._pause_before_retry(attempt, type(e).__name__)
+                attempt += 1
+                continue
+
+            if response.status_code in TRANSIENT_STATUSES and can_repeat and not last_attempt:
+                await self._pause_before_retry(attempt, str(response.status_code))
+                attempt += 1
+                continue
+
+            if response.status_code != 429 or last_attempt:
                 break
             try:
                 raw_retry_after = int(response.headers.get("Retry-After", "5"))
@@ -294,18 +350,18 @@ class SpotifyService:
                 )
                 break
             retry_after = raw_retry_after
-            logger.warning(f"Rate limited by Spotify (attempt {attempt + 2}/{MAX_RETRIES}), waiting {retry_after}s")
+            attempt += 1
+            logger.warning(f"Rate limited by Spotify, waiting {retry_after}s before attempt {attempt}/{MAX_RETRIES}")
             await asyncio.sleep(retry_after)
-            response = await self._issue_request(client, method, url, **kwargs)
 
         # Single 401 recovery attempt: refresh the token via the callback and
         # retry once. We do this AFTER the 429 loop so a rate-limited refresh
         # doesn't burn the one retry.
-        if response.status_code == 401 and on_unauthorized is not None:
+        if response.status_code == 401 and self._on_unauthorized is not None:
             logger.warning("Spotify 401 — refreshing token and retrying once")
             headers = dict(kwargs.get("headers") or {})
             rejected_token = headers.get("Authorization", "").removeprefix("Bearer ") or None
-            new_token = await on_unauthorized(rejected_token)
+            new_token = await self._on_unauthorized(rejected_token)
             # Keep the new token for every later call on this instance, not
             # just this retry — otherwise each later batch of a multi-request
             # write 401s and refreshes again.
@@ -316,6 +372,14 @@ class SpotifyService:
 
         response.raise_for_status()
         return response
+
+    @staticmethod
+    async def _pause_before_retry(attempt: int, reason: str) -> None:
+        delay = TRANSIENT_RETRY_DELAY_SECONDS * 2 ** (attempt - 1)
+        logger.warning(
+            f"Spotify request failed ({reason}), waiting {delay}s before attempt {attempt + 1}/{MAX_RETRIES}"
+        )
+        await asyncio.sleep(delay)
 
     async def exchange_code_for_tokens(self, code: str, code_verifier: str | None = None) -> dict[str, Any]:
         """Exchange authorization code for access and refresh tokens.
@@ -417,16 +481,12 @@ class SpotifyService:
         self,
         limit: int = 50,
         offset: int = 0,
-        *,
-        on_unauthorized: Callable[[str | None], Awaitable[str]] | None = None,
     ) -> dict[str, Any]:
         """Get user's saved/subscribed podcasts (shows).
 
         Args:
             limit: Maximum number of shows to return (max 50).
             offset: Index of the first show to return.
-            on_unauthorized: Optional callback to recover from 401 by
-                refreshing the bearer token and retrying once.
 
         Returns:
             Paginated list of saved shows.
@@ -438,7 +498,6 @@ class SpotifyService:
                 f"{SPOTIFY_API_BASE}/me/shows",
                 headers=self._headers,
                 params={"limit": limit, "offset": offset},
-                on_unauthorized=on_unauthorized,
             )
             return resp.json()
 
@@ -472,8 +531,6 @@ class SpotifyService:
         name: str,
         description: str = "",
         public: bool = False,
-        *,
-        on_unauthorized: Callable[[str | None], Awaitable[str]] | None = None,
     ) -> dict[str, Any]:
         """Create a new playlist.
 
@@ -481,8 +538,6 @@ class SpotifyService:
             name: Playlist name.
             description: Playlist description.
             public: Whether the playlist should be public.
-            on_unauthorized: Optional callback to recover from 401 by
-                refreshing the bearer token and retrying once.
 
         Returns:
             Created playlist data.
@@ -498,7 +553,6 @@ class SpotifyService:
                     "description": description,
                     "public": public,
                 },
-                on_unauthorized=on_unauthorized,
             )
             return response.json()
 
@@ -508,7 +562,6 @@ class SpotifyService:
         *,
         name: str | None = None,
         description: str | None = None,
-        on_unauthorized: Callable[[str | None], Awaitable[str]] | None = None,
     ) -> None:
         """Change a playlist's name and/or description (``PUT /playlists/{id}``).
 
@@ -516,8 +569,6 @@ class SpotifyService:
             playlist_id: Spotify playlist ID.
             name: New name, or None to leave it unchanged.
             description: New description, or None to leave it unchanged.
-            on_unauthorized: Optional callback to recover from 401 by
-                refreshing the bearer token and retrying once.
 
         Raises:
             httpx.HTTPStatusError: If the request fails.
@@ -537,51 +588,35 @@ class SpotifyService:
                 f"{SPOTIFY_API_BASE}/playlists/{playlist_id}",
                 headers=self._headers,
                 json=body,
-                on_unauthorized=on_unauthorized,
             )
 
     async def unfollow_playlist(
         self,
         playlist_id: str,
-        *,
-        on_unauthorized: Callable[[str | None], Awaitable[str]] | None = None,
     ) -> None:
-        """Unfollow a playlist (``DELETE /playlists/{id}/followers``).
+        """Remove a playlist from the user's library (``DELETE /me/library``).
 
         Spotify has no "delete playlist" endpoint — unfollowing a playlist
         you own is how it is deleted from your library.
 
         Args:
             playlist_id: Spotify playlist ID.
-            on_unauthorized: Optional callback to recover from 401 by
-                refreshing the bearer token and retrying once.
 
         Raises:
             httpx.HTTPStatusError: If the request fails.
         """
-        async with self._get_client_contextmanager() as client:
-            await self._request_with_retry(
-                client,
-                "DELETE",
-                f"{SPOTIFY_API_BASE}/playlists/{playlist_id}/followers",
-                headers=self._headers,
-                on_unauthorized=on_unauthorized,
-            )
+        await self._remove_from_library(f"spotify:playlist:{playlist_id}")
 
     async def replace_playlist_items(
         self,
         playlist_id: str,
         uris: list[str],
-        *,
-        on_unauthorized: Callable[[str | None], Awaitable[str]] | None = None,
     ) -> None:
         """Replace all items in a playlist.
 
         Args:
             playlist_id: Spotify playlist ID.
             uris: List of Spotify URIs (e.g., spotify:episode:xxx).
-            on_unauthorized: Optional callback to recover from 401 by
-                refreshing the bearer token and retrying once (issue #89).
 
         Note:
             Over 100 URIs this is a PUT followed by POST appends, and
@@ -593,12 +628,17 @@ class SpotifyService:
             the next run. A 429 is not retried: the request layer has
             already waited out what Spotify allowed. A failure of the PUT
             itself leaves the playlist unchanged and is raised as is.
+
+        Raises:
+            PlaylistTruncatedError: the playlist was overwritten, but not
+                everything could be appended.
         """
         url = f"{SPOTIFY_API_BASE}/playlists/{playlist_id}/items"
         # Spotify limits to 100 items per request: PUT the first batch
         # (replacing everything), then POST-append the rest.
         batches = [uris[i : i + 100] for i in range(0, len(uris), 100)] or [[]]
         async with self._get_client_contextmanager() as client:
+            truncated = False
             for attempt in range(REPLACE_PLAYLIST_ATTEMPTS):
                 replaced = False
                 try:
@@ -609,13 +649,15 @@ class SpotifyService:
                             url,
                             headers=self._headers,
                             json={"uris": batch},
-                            on_unauthorized=on_unauthorized,
                         )
                         replaced = True
                     return
                 except Exception as e:
                     rate_limited = isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 429
+                    truncated = truncated or replaced
                     if not replaced or rate_limited or attempt + 1 >= REPLACE_PLAYLIST_ATTEMPTS:
+                        if truncated:
+                            raise PlaylistTruncatedError(f"Playlist {playlist_id} was only partly written") from e
                         raise
                     logger.warning(
                         f"Playlist {playlist_id} left truncated by a failed append ({e}); retrying the replace"
@@ -626,7 +668,6 @@ class SpotifyService:
         playlist_id: str,
         uris: list[str],
         *,
-        on_unauthorized: Callable[[str | None], Awaitable[str]] | None = None,
         cleanup_mode: bool = False,
     ) -> None:
         """Remove tracks from a playlist.
@@ -634,8 +675,6 @@ class SpotifyService:
         Args:
             playlist_id: Spotify playlist ID.
             uris: List of Spotify URIs to remove (e.g., spotify:episode:xxx).
-            on_unauthorized: Optional callback to recover from 401 by
-                refreshing the bearer token and retrying once (issue #89).
             cleanup_mode: When True, abort on long Retry-After waits (PR2).
         """
         async with self._get_client_contextmanager() as client:
@@ -646,7 +685,6 @@ class SpotifyService:
                 f"{SPOTIFY_API_BASE}/playlists/{playlist_id}/items",
                 headers={**self._headers, "Content-Type": "application/json"},
                 content=body,
-                on_unauthorized=on_unauthorized,
                 cleanup_mode=cleanup_mode,
             )
 
@@ -669,8 +707,10 @@ class SpotifyService:
             Paginated list of tracks in the playlist.
 
         Note:
-            Spotify playlist items wrap episodes in a ``track`` key (not ``item``).
-            The ``fields`` parameter requests ``track(uri,...)`` accordingly.
+            Each entry holds its episode under ``item``. ``track`` is the
+            deprecated name for the same thing; it is still requested in case
+            an entry only has that (issue #433). Read entries with
+            :func:`playlist_entry_content`.
         """
         async with self._get_client_contextmanager() as client:
             resp = await self._request_with_retry(
@@ -681,7 +721,7 @@ class SpotifyService:
                 params={
                     "limit": limit,
                     "offset": offset,
-                    "fields": "items(track(uri,resume_point(fully_played))),next,total",
+                    "fields": PLAYLIST_ITEMS_FIELDS,
                 },
                 cleanup_mode=cleanup_mode,
             )
@@ -690,8 +730,6 @@ class SpotifyService:
     async def get_playlist(
         self,
         playlist_id: str,
-        *,
-        on_unauthorized: Callable[[str | None], Awaitable[str]] | None = None,
     ) -> dict[str, Any]:
         """Get a playlist's identity and owner (not its items).
 
@@ -700,8 +738,6 @@ class SpotifyService:
 
         Args:
             playlist_id: Spotify playlist ID.
-            on_unauthorized: Optional callback to recover from 401 by
-                refreshing the bearer token and retrying once.
 
         Returns:
             Playlist data limited to ``id``, ``name`` and ``owner(id)``.
@@ -713,7 +749,6 @@ class SpotifyService:
                 f"{SPOTIFY_API_BASE}/playlists/{playlist_id}",
                 headers=self._headers,
                 params={"fields": "id,name,owner(id)"},
-                on_unauthorized=on_unauthorized,
             )
             return resp.json()
 
@@ -721,16 +756,12 @@ class SpotifyService:
         self,
         limit: int = 50,
         offset: int = 0,
-        *,
-        on_unauthorized: Callable[[str | None], Awaitable[str]] | None = None,
     ) -> dict[str, Any]:
         """Get one page of the playlists the user owns or follows.
 
         Args:
             limit: Maximum number of playlists to return (max 50).
             offset: Index of the first playlist to return.
-            on_unauthorized: Optional callback to recover from 401 by
-                refreshing the bearer token and retrying once.
 
         Returns:
             Paginated list of simplified playlist objects.
@@ -742,34 +773,36 @@ class SpotifyService:
                 f"{SPOTIFY_API_BASE}/me/playlists",
                 headers=self._headers,
                 params={"limit": limit, "offset": offset},
-                on_unauthorized=on_unauthorized,
             )
             return resp.json()
 
     async def unfollow_show(
         self,
         show_id: str,
-        *,
-        on_unauthorized: Callable[[str | None], Awaitable[str]] | None = None,
     ) -> None:
         """Unfollow/remove a show from the user's library.
 
         Args:
             show_id: Spotify show ID to unfollow.
-            on_unauthorized: Optional callback to recover from 401 by
-                refreshing the bearer token and retrying once.
 
         Raises:
             httpx.HTTPStatusError: If the request fails.
+        """
+        await self._remove_from_library(f"spotify:show:{show_id}")
+
+    async def _remove_from_library(self, uri: str) -> None:
+        """Remove one item from the user's library.
+
+        Replaces ``DELETE /me/shows`` and ``DELETE /playlists/{id}/followers``,
+        which Spotify removed in February 2026 (issue #433).
         """
         async with self._get_client_contextmanager() as client:
             await self._request_with_retry(
                 client,
                 "DELETE",
-                f"{SPOTIFY_API_BASE}/me/shows",
+                f"{SPOTIFY_API_BASE}/me/library",
                 headers=self._headers,
-                params={"ids": show_id},
-                on_unauthorized=on_unauthorized,
+                params={"uris": uri},
             )
 
 
@@ -783,7 +816,7 @@ class _ClientContextManager:
     async def __aenter__(self) -> httpx.AsyncClient:
         if self._shared is not None:
             return self._shared
-        self._temp = httpx.AsyncClient()
+        self._temp = new_http_client()
         return self._temp
 
     async def __aexit__(

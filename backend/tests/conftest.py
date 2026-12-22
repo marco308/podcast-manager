@@ -23,6 +23,14 @@ import pytest  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
+def _no_transient_retry_delay(monkeypatch):
+    """Retry transient Spotify failures without the real pause."""
+    from app.services import spotify
+
+    monkeypatch.setattr(spotify, "TRANSIENT_RETRY_DELAY_SECONDS", 0)
+
+
+@pytest.fixture(autouse=True)
 def _fresh_spotify_rate_window():
     """Empty the process-wide Spotify throttle window around every test.
 

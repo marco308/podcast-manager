@@ -72,8 +72,10 @@ async def sync_all_libraries() -> None:
                         token_manager = TokenManager(user_id)
                         access_token = await token_manager.get_token(min_remaining_seconds=300)
                         # One httpx client for the whole /me/shows walk.
-                        async with SpotifyService(access_token=access_token) as spotify:
-                            result = await sync_library(db, spotify, on_unauthorized=token_manager.force_refresh)
+                        async with SpotifyService(
+                            access_token=access_token, on_unauthorized=token_manager.force_refresh
+                        ) as spotify:
+                            result = await sync_library(db, spotify)
                         await db.commit()
                         summaries.append(f"User {user_id}: {result.summary}")
                     except Exception as e:

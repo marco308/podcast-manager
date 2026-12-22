@@ -94,11 +94,11 @@ def _builder_with_spotify():
     return builder, spotify
 
 
-def _patch_cleanup_boundaries(monkeypatch, *, still_enabled: set[int]):
+def _patch_cleanup_boundaries(monkeypatch, *, links: list[dict[int, str] | None]):
     """Wire the cleanup job's boundaries to fakes, as tests/integration does.
 
     The job is given one user with one enabled playlist by its phase-1 read;
-    ``still_enabled`` is what the re-read under the write lock finds. Returns
+    ``links`` is what each successive ``_current_links`` read finds. Returns
     a callable for the number of Spotify clients constructed, and the client
     itself.
     """
@@ -145,7 +145,7 @@ def _patch_cleanup_boundaries(monkeypatch, *, still_enabled: set[int]):
 
     for module in JOB_MODULES_WITH_SESSIONS:
         monkeypatch.setattr(f"{module}.async_session_maker", lambda: _FakeSession())
-    monkeypatch.setattr(cleanup, "_still_enabled_playlist_ids", AsyncMock(return_value=still_enabled))
+    monkeypatch.setattr(cleanup, "_current_links", AsyncMock(side_effect=list(links)))
 
     token_manager = MagicMock()
     token_manager.get_token = AsyncMock(return_value="token")
@@ -323,18 +323,18 @@ class TestCleanupRechecksUnderTheLock:
     """Cleanup reads its playlists before it takes the lock, so it re-reads."""
 
     @pytest.mark.asyncio
-    async def test_helper_returns_only_enabled_ids(self, monkeypatch):
+    async def test_helper_returns_the_links_of_enabled_playlists(self, monkeypatch):
         engine, maker = await _make_db()
         try:
             async with maker() as db:
                 db.add(_user())
-                db.add(Playlist(user_id=1, name="On", is_enabled=True))
+                db.add(Playlist(user_id=1, name="On", is_enabled=True, spotify_playlist_id="sp1"))
                 db.add(Playlist(user_id=1, name="Off", is_enabled=False))
                 await db.commit()
 
             for module in JOB_MODULES_WITH_SESSIONS:
                 monkeypatch.setattr(f"{module}.async_session_maker", maker)
-            assert await cleanup._still_enabled_playlist_ids() == {1}
+            assert await cleanup._current_links() == {1: "sp1"}
         finally:
             await engine.dispose()
 
@@ -347,11 +347,11 @@ class TestCleanupRechecksUnderTheLock:
 
         for module in JOB_MODULES_WITH_SESSIONS:
             monkeypatch.setattr(f"{module}.async_session_maker", _boom)
-        assert await cleanup._still_enabled_playlist_ids() is None
+        assert await cleanup._current_links() is None
 
     @pytest.mark.asyncio
     async def test_playlist_disabled_before_the_lock_is_not_cleaned(self, monkeypatch):
-        spotify_instances, client = _patch_cleanup_boundaries(monkeypatch, still_enabled=set())
+        spotify_instances, client = _patch_cleanup_boundaries(monkeypatch, links=[{}])
 
         await scheduler.remove_played_episodes_from_playlists()
 
@@ -361,9 +361,25 @@ class TestCleanupRechecksUnderTheLock:
     @pytest.mark.asyncio
     async def test_still_enabled_playlist_is_cleaned(self, monkeypatch):
         """Control: the same wiring cleans a playlist that is still enabled."""
-        spotify_instances, client = _patch_cleanup_boundaries(monkeypatch, still_enabled={1})
+        spotify_instances, client = _patch_cleanup_boundaries(monkeypatch, links=[{1: "sp1"}])
 
         await scheduler.remove_played_episodes_from_playlists()
 
         assert spotify_instances() == 1
         client.get_playlist_tracks.assert_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("at_write", "removed"),
+        [({1: "sp1"}, True), ({}, False), ({1: "other"}, False), (None, True)],
+        ids=["unchanged", "disabled", "relinked", "re-read failed"],
+    )
+    async def test_playlist_changed_while_it_was_being_read(self, monkeypatch, at_write, removed):
+        """Issue #435: the check is repeated right before the removal."""
+        _, client = _patch_cleanup_boundaries(monkeypatch, links=[{1: "sp1"}, at_write])
+        played = {"item": {"uri": "spotify:episode:e1", "resume_point": {"fully_played": True}}}
+        client.get_playlist_tracks = AsyncMock(return_value={"items": [played], "next": None})
+
+        await scheduler.remove_played_episodes_from_playlists()
+
+        assert client.remove_tracks_from_playlist.await_count == int(removed)

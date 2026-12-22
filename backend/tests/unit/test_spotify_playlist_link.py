@@ -60,7 +60,7 @@ def spotify(monkeypatch):
     monkeypatch.setattr(
         playlists_module,
         "spotify_client",
-        AsyncMock(return_value=(client, SimpleNamespace(force_refresh=AsyncMock()))),
+        AsyncMock(return_value=client),
     )
     return client
 

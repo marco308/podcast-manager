@@ -104,7 +104,7 @@ def _spotify_returning(*pages):
 
 def _stub_client(client):
     """Stand-in for ``spotify_client``: the client plus a token manager."""
-    return AsyncMock(return_value=(client, MagicMock(force_refresh=AsyncMock())))
+    return AsyncMock(return_value=client)
 
 
 class TestMarkedShowStopsContributing:

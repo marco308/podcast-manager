@@ -34,6 +34,7 @@ def _make_builder(db: MagicMock) -> PlaylistBuilder:
 def _make_db() -> MagicMock:
     db = MagicMock()
     db.commit = AsyncMock()
+    db.refresh = AsyncMock()
     db.flush = AsyncMock()
     db.rollback = AsyncMock()
     return db
@@ -114,10 +115,10 @@ async def test_existing_playlist_id_short_circuits_without_writing():
 
 
 @pytest.mark.asyncio
-async def test_id_survives_a_build_failure_later_in_the_same_update():
+async def test_id_survives_a_write_failure_later_in_the_same_update():
     """The #175 failure scenario, end to end through ``update_playlist``.
 
-    Spotify creation succeeds, the content build then blows up. The
+    Spotify creation succeeds, writing the episodes then blows up. The
     result is reported as a failure — but the ID must already be
     committed, so the retry reuses the playlist instead of creating a
     duplicate.
@@ -129,17 +130,19 @@ async def test_id_survives_a_build_failure_later_in_the_same_update():
     spotify = MagicMock()
     spotify.create_playlist = AsyncMock(return_value={"id": "sp-new"})
 
+    async def fail(*_args):
+        # The ID commit must have happened before the write failed.
+        db.commit.assert_awaited_once()
+        raise RuntimeError("spotify 429 storm")
+
+    spotify.replace_playlist_items = AsyncMock(side_effect=fail)
+
     with (
         patch.object(builder, "_get_spotify_client", AsyncMock(return_value=spotify)),
-        patch.object(
-            builder,
-            "_build_playlist_content",
-            AsyncMock(side_effect=RuntimeError("spotify 429 storm")),
-        ),
+        patch.object(builder, "_build_playlist_content", AsyncMock(return_value=(["spotify:episode:a"], []))),
     ):
         result = await builder.update_playlist(playlist)
 
     assert result.success is False
+    assert "429 storm" in result.error
     assert playlist.spotify_playlist_id == "sp-new"
-    # The ID commit must have happened before the build failed.
-    db.commit.assert_awaited_once()

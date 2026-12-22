@@ -26,7 +26,7 @@ from sqlalchemy.pool import StaticPool
 from app.models import Base
 from app.rate_limit import limiter
 from app.routers import auth as auth_module
-from app.routers.auth import callback, validate_csrf_token
+from app.routers.auth import callback, login, validate_csrf_token
 from app.services.session import SessionService
 
 
@@ -51,26 +51,24 @@ class TestCsrfCompareDigest:
 
 
 class TestOAuthStateCompareDigest:
-    """Issue #182 — non-ASCII state param must be a 400 mismatch, not a 500."""
+    """Issue #182 — a non-ASCII state param is a mismatch, not a crash."""
 
     @pytest.mark.asyncio
-    async def test_non_ascii_state_is_400(self):
+    async def test_non_ascii_state_is_a_mismatch(self):
         # The state check runs before any DB or Spotify access, so mocks
         # for those collaborators are never touched.
-        with pytest.raises(HTTPException) as exc_info:
-            await callback(
-                code="authcode",
-                state="café☃",
-                error=None,
-                oauth_state="ascii-state",
-                oauth_verifier="verifier",
-                mobile_redirect_scheme=None,
-                mobile_code_challenge=None,
-                db=MagicMock(),
-                session_service=MagicMock(),
-            )
-        assert exc_info.value.status_code == 400
-        assert exc_info.value.detail == "OAuth state mismatch"
+        response = await callback(
+            code="authcode",
+            state="café☃",
+            error=None,
+            oauth_state="ascii-state",
+            oauth_verifier="verifier",
+            mobile_redirect_scheme=None,
+            mobile_code_challenge=None,
+            db=AsyncMock(),
+            session_service=MagicMock(),
+        )
+        assert response.headers["location"].endswith("/login?error=login_expired")
 
 
 def _patch_spotify(monkeypatch):
@@ -145,8 +143,8 @@ class TestCallbackErrorLogInjection:
     @pytest.mark.asyncio
     async def test_crlf_in_error_param_does_not_reach_logs(self, caplog):
         forged = "access_denied\r\nINFO forged log line"
-        with caplog.at_level(logging.DEBUG, logger="app.routers.auth"), pytest.raises(HTTPException) as exc_info:
-            await callback(
+        with caplog.at_level(logging.DEBUG, logger="app.routers.auth"):
+            response = await callback(
                 code=None,
                 state=None,
                 error=forged,
@@ -154,10 +152,10 @@ class TestCallbackErrorLogInjection:
                 oauth_verifier=None,
                 mobile_redirect_scheme=None,
                 mobile_code_challenge=None,
-                db=MagicMock(),
+                db=AsyncMock(),
                 session_service=MagicMock(),
             )
-        assert exc_info.value.status_code == 400
+        assert response.headers["location"].endswith("/login?error=login_failed")
         messages = [r.getMessage() for r in caplog.records]
         assert any("access_denied" in m for m in messages)
         assert not any("\r" in m or "\n" in m for m in messages)
@@ -192,3 +190,49 @@ class TestMobileExchangeRateLimitKey:
             headers={"Cookie": "session_id=forged-final"},
         )
         assert response.status_code == 429
+
+
+class TestFailedLoginRedirects:
+    """Issue #436 — the callback is a page the user is sitting on, so every
+    failure goes back to the client instead of leaving them on raw JSON."""
+
+    async def _fail(self, *, error=None, scheme=None):
+        return await callback(
+            code=None if error else "authcode",
+            state="s",
+            error=error,
+            oauth_state="s",
+            oauth_verifier="verifier",
+            mobile_redirect_scheme=scheme,
+            mobile_code_challenge=None,
+            db=AsyncMock(),
+            session_service=MagicMock(),
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("scheme", [None, "podcastmanager", "evilscheme"])
+    async def test_cancelled_on_spotify(self, scheme):
+        response = await self._fail(error="access_denied", scheme=scheme)
+        web = f"{auth_module.settings.FRONTEND_URL}/login"
+        target = "podcastmanager://auth/callback" if scheme == "podcastmanager" else web
+        assert response.headers["location"] == f"{target}?error=access_denied"
+        cleared = {c.split("=")[0] for c in response.headers.getlist("set-cookie") if "Max-Age=0" in c}
+        assert cleared == {
+            auth_module.OAUTH_STATE_COOKIE_NAME,
+            auth_module.OAUTH_VERIFIER_COOKIE_NAME,
+            auth_module.MOBILE_REDIRECT_COOKIE,
+            auth_module.MOBILE_CHALLENGE_COOKIE,
+        }
+
+    @pytest.mark.asyncio
+    async def test_unexpected_error_does_not_leak_its_text(self, monkeypatch):
+        monkeypatch.setattr(auth_module, "SpotifyService", MagicMock(side_effect=RuntimeError("secret detail")))
+        response = await self._fail()
+        assert response.headers["location"].endswith("/login?error=login_failed")
+
+    @pytest.mark.asyncio
+    async def test_web_login_clears_cookies_of_an_abandoned_app_login(self):
+        response = await login(redirect_scheme=None, code_challenge=None)
+        cookies = response.headers.getlist("set-cookie")
+        for name in (auth_module.MOBILE_REDIRECT_COOKIE, auth_module.MOBILE_CHALLENGE_COOKIE):
+            assert ["Max-Age=0" in c for c in cookies if c.startswith(f"{name}=")] == [True]

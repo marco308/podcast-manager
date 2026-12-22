@@ -53,7 +53,7 @@ def _spotify(monkeypatch, pages):
     monkeypatch.setattr(
         podcasts_module,
         "spotify_client",
-        AsyncMock(return_value=(spotify, MagicMock(force_refresh=AsyncMock()))),
+        AsyncMock(return_value=spotify),
     )
     return spotify
 

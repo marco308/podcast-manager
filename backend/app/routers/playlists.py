@@ -222,9 +222,9 @@ async def _check_spotify_playlist_link(
         )
 
     user = await _get_user(db, user_id)
-    spotify, token_manager = await spotify_client(db, user_id)
+    spotify = await spotify_client(db, user_id)
     try:
-        data = await spotify.get_playlist(spotify_playlist_id, on_unauthorized=token_manager.force_refresh)
+        data = await spotify.get_playlist(spotify_playlist_id)
     except httpx.HTTPStatusError as e:
         if e.response.status_code in (400, 403, 404):
             raise HTTPException(
@@ -302,7 +302,7 @@ async def list_spotify_playlists(
     )
     linked = {spotify_id: pid for spotify_id, pid in linked_result.all()}
 
-    spotify, token_manager = await spotify_client(db, user_id)
+    spotify = await spotify_client(db, user_id)
     items: list[SpotifyPlaylistOption] = []
     offset = 0
     # Stays True only if every page had a ``next`` — the cap cut the walk short.
@@ -312,7 +312,6 @@ async def list_spotify_playlists(
             page = await spotify.get_user_playlists(
                 limit=SPOTIFY_PLAYLIST_PAGE_SIZE,
                 offset=offset,
-                on_unauthorized=token_manager.force_refresh,
             )
         except httpx.HTTPError as e:
             logger.warning(f"Listing Spotify playlists failed: {e}")
@@ -436,13 +435,12 @@ async def update_playlist(
         # rename, so the local change goes ahead.
         name = update_data.name if renamed else playlist.name
         if playlist.spotify_playlist_id:
-            spotify, token_manager = await spotify_client(db, session.user_id)
+            spotify = await spotify_client(db, session.user_id)
             try:
                 await spotify.update_playlist_details(
                     playlist.spotify_playlist_id,
                     name=name,
                     description=spotify_playlist_description(name),
-                    on_unauthorized=token_manager.force_refresh,
                 )
             except ReauthRequired:
                 raise
@@ -508,11 +506,10 @@ async def delete_playlist(
         # Hold the write lock so a rebuild can't be writing to the playlist
         # (or, for a new one, creating it) while it is removed.
         async with _playlist_write_lock():
-            spotify, token_manager = await spotify_client(db, session.user_id)
+            spotify = await spotify_client(db, session.user_id)
             try:
                 await spotify.unfollow_playlist(
                     playlist.spotify_playlist_id,
-                    on_unauthorized=token_manager.force_refresh,
                 )
             except ReauthRequired:
                 raise

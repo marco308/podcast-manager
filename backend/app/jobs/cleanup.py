@@ -16,7 +16,7 @@ from app.models.settings import AppSetting
 from app.models.sync_log import SyncLog, SyncStatus
 from app.models.user import User
 from app.services.credentials import find_reauth_error
-from app.services.spotify import CleanupBudgetExceeded, SpotifyService
+from app.services.spotify import CleanupBudgetExceeded, SpotifyService, playlist_entry_content
 from app.services.token_manager import TokenManager
 
 CLEANUP_JOB_TYPE = "cleanup"
@@ -48,24 +48,25 @@ def _cleanup_candidates():
     return Playlist.is_enabled.is_(True) & (Playlist.kind != PlaylistKind.SLEEP.value)
 
 
-async def _still_enabled_playlist_ids() -> set[int] | None:
-    """Playlist IDs that are still enabled, re-read at the write boundary.
+async def _current_links() -> dict[int, str | None] | None:
+    """The Spotify playlist each cleanable playlist is linked to right now.
 
     Cleanup reads its playlists before it takes ``playlist_write_lock``, and
-    ``PATCH /playlists/{id}`` doesn't take that lock — so a playlist disabled
-    while cleanup queued would otherwise still be written to, and a disabled
-    playlist is never written to (issue #239).
+    ``PATCH /playlists/{id}`` doesn't take that lock, so a playlist can be
+    disabled or relinked at any point in the run. A disabled playlist is never
+    written to (issue #239), and neither is one that is no longer linked
+    (issue #435), so this is read again before each playlist is written.
 
-    Returns ``None`` if the re-read itself failed: cleanup then falls back to
-    the earlier read rather than skipping every playlist.
+    Returns ``None`` if the read failed: cleanup then falls back to what it
+    read earlier rather than skipping every playlist.
     """
     try:
         async with async_session_maker() as db:
             # Same query shape as the phase-1 read, minus the user filter.
             result = await db.execute(select(Playlist).where(_cleanup_candidates()))
-            return {p.id for p in result.scalars().all()}
+            return {p.id: p.spotify_playlist_id for p in result.scalars().all()}
     except Exception as e:
-        logger.error(f"Cleanup could not re-check is_enabled (using the earlier read): {e}")
+        logger.error(f"Cleanup could not re-check its playlists (using the earlier read): {e}")
         return None
 
 
@@ -76,17 +77,18 @@ def _played_uris_from_items(items: list[dict]) -> list[str]:
     which requests ``resume_point(fully_played)`` — so no second
     per-episode round-trip is needed (issue #89, PR2).
     """
+    if items and not any(item and ("item" in item or "track" in item) for item in items):
+        # Better noisy than silently cleaning nothing if Spotify renames it again.
+        logger.warning("Spotify returned playlist entries with neither 'item' nor 'track'; nothing can be cleaned")
     played: list[str] = []
     for item in items:
-        if not item:
+        content = playlist_entry_content(item)
+        if not content:
             continue
-        track = item.get("track")
-        if not track:
-            continue
-        uri = track.get("uri")
+        uri = content.get("uri")
         if not uri or not uri.startswith("spotify:episode:"):
             continue
-        resume_point = track.get("resume_point") or {}
+        resume_point = content.get("resume_point") or {}
         if resume_point.get("fully_played"):
             played.append(uri)
     return played
@@ -223,14 +225,14 @@ async def remove_played_episodes_from_playlists() -> None:
                 # inside the loop keeps the rotation bookkeeping counting the
                 # list it actually walks — the cursor is best-effort anyway, and
                 # the next run rebuilds the list from scratch.
-                still_enabled = await _still_enabled_playlist_ids()
-                if still_enabled is not None:
+                links = await _current_links()
+                if links is not None:
                     user_playlists = [
                         (user_id, kept)
                         for user_id, playlists in user_playlists
                         # A user left with nothing drops out, as in phase 1 — no
                         # point fetching a token and opening a client for them.
-                        if (kept := [p for p in playlists if p[0] in still_enabled])
+                        if (kept := [p for p in playlists if links.get(p[0]) == p[2]])
                     ]
 
                 for user_id, playlists in user_playlists:
@@ -253,14 +255,16 @@ async def remove_played_episodes_from_playlists() -> None:
                         error_objects.append(e)
                         continue
 
-                    spotify_client = SpotifyService(access_token=access_token)
+                    spotify_client = SpotifyService(
+                        access_token=access_token, on_unauthorized=token_manager.force_refresh
+                    )
 
                     try:
                         # Reuse one httpx client for the whole user (issue #182) —
                         # per-call clients were opening a fresh connection for
                         # every pagination request.
                         async with spotify_client:
-                            for _playlist_id, playlist_name, spotify_playlist_id in playlists:
+                            for playlist_id, playlist_name, spotify_playlist_id in playlists:
                                 # Per-run API budget — give up early if we've already
                                 # spent the allowance; the rotation cursor persisted
                                 # below starts the next run at the first deferred
@@ -321,6 +325,10 @@ async def remove_played_episodes_from_playlists() -> None:
                                         break
 
                                     if played_uris:
+                                        links = await _current_links()
+                                        if links is not None and links.get(playlist_id) != spotify_playlist_id:
+                                            logger.info(f"Playlist {playlist_name} changed during cleanup; leaving it")
+                                            continue
                                         logger.info(
                                             f"Playlist {playlist_name} ({spotify_playlist_id}) - "
                                             f"found {len(played_uris)} fully-played episodes"
@@ -335,7 +343,6 @@ async def remove_played_episodes_from_playlists() -> None:
                                                 await spotify_client.remove_tracks_from_playlist(
                                                     spotify_playlist_id,
                                                     batch,
-                                                    on_unauthorized=token_manager.force_refresh,
                                                     cleanup_mode=True,
                                                 )
                                                 total_removed += len(batch)

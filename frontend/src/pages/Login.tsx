@@ -1,13 +1,24 @@
-import { Button, Card, Typography, Space } from 'antd';
+import { Alert, Button, Card, Typography, Space } from 'antd';
 import { SpotifyOutlined } from '@ant-design/icons';
-import { Navigate } from 'react-router';
+import { Navigate, useSearchParams } from 'react-router';
 import { useAuth } from '../hooks';
 import { LoadingSpinner } from '../components';
 
 const { Title, Text } = Typography;
 
+// Codes the backend's OAuth callback puts in `?error=` (LoginFailed in
+// routers/auth.py). Only these messages are ever shown, never the URL's text.
+const LOGIN_ERRORS = new Map([
+  ['access_denied', 'You cancelled the Spotify login.'],
+  ['registration_closed', 'This server already belongs to another Spotify account.'],
+  ['not_owner', 'This server only accepts its owner’s Spotify account.'],
+  ['login_expired', 'The login took too long or was interrupted. Please try again.'],
+]);
+
 export function Login() {
   const { login, isAuthenticated, isLoading } = useAuth();
+  const [searchParams] = useSearchParams();
+  const errorCode = searchParams.get('error');
 
   if (isLoading) {
     return <LoadingSpinner fullScreen tip="Checking authentication..." />;
@@ -51,6 +62,13 @@ export function Login() {
           <Text type="secondary">
             Automatically organize your podcast episodes into smart playlists
           </Text>
+          {errorCode && (
+            <Alert
+              type={errorCode === 'access_denied' ? 'info' : 'error'}
+              showIcon
+              title={LOGIN_ERRORS.get(errorCode) ?? 'The login failed. Please try again.'}
+            />
+          )}
           <Button
             type="primary"
             size="large"
