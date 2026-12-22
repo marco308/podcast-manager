@@ -162,7 +162,7 @@ class TestEndpoint:
 class TestCallbackWiring:
     @pytest.mark.asyncio
     async def test_challenge_cookie_reaches_the_exchange_code(self, monkeypatch):
-        from tests.unit.test_fix_api_auth import _run_callback
+        from tests.unit.test_auth_router import _run_callback
 
         _, challenge = _pair()
         response = await _run_callback(monkeypatch, "podcastmanager", challenge)
@@ -172,7 +172,7 @@ class TestCallbackWiring:
 
     @pytest.mark.asyncio
     async def test_no_cookie_issues_an_unbound_code(self, monkeypatch):
-        from tests.unit.test_fix_api_auth import _run_callback
+        from tests.unit.test_auth_router import _run_callback
 
         await _run_callback(monkeypatch, "podcastmanager")
         assert auth_module.issue_exchange_code.await_args.kwargs["code_challenge"] is None

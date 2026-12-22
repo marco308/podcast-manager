@@ -4,15 +4,17 @@ What each show contributes is decided per assignment through
 ``resolve_rule`` (limit + direction); the playlist decides how the
 contributions are assembled (``arrangement`` + ``date_direction``). See
 docs/design/assignment-rules.md.
+
+Reading the episodes is ``episode_fetch``; ordering them is
+``playlist_ordering``.
 """
 
 import logging
 import random
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
-from typing import Any
+from datetime import UTC, datetime
 
 import httpx
 from sqlalchemy import inspect as sa_inspect
@@ -21,8 +23,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.playlist import (
     LAST_RUN_ERROR_MAX_LENGTH,
-    Arrangement,
-    DateDirection,
     LastRunStatus,
     PickFrom,
     Playlist,
@@ -32,21 +32,14 @@ from app.models.playlist_podcast import PlaylistPodcast
 from app.models.podcast import Podcast
 from app.models.sleep_episode import SleepEpisode
 from app.models.user import User
-from app.services.assignment_rules import ResolvedRule, resolve_rule
+from app.services.assignment_rules import resolve_rule
 from app.services.credentials import find_reauth_error
+from app.services.episode_fetch import EpisodeFetchError, EpisodeFilter, episode_filter, fetch_episodes
+from app.services.playlist_ordering import Episode, ShowContribution, assemble, sort_within_show
 from app.services.spotify import MAX_RETRY_AFTER_SECONDS, PlaylistTruncatedError, SpotifyService, new_http_client
 from app.services.token_manager import TokenManager
 
 logger = logging.getLogger(__name__)
-
-# Per-show fetch cap. Bounds the work for an unlimited rule on a show with a
-# huge back-catalogue; a limited rule stops as soon as it has enough.
-MAX_EPISODES_PER_SHOW = 500
-# Spotify's page size for /shows/{id}/episodes.
-PAGE_SIZE = 50
-
-# Decides whether a raw Spotify episode belongs in a build.
-EpisodeFilter = Callable[[dict[str, Any] | None], bool]
 
 
 def describe_build_failure(exc: BaseException) -> str:
@@ -84,17 +77,6 @@ def _find_http_status_error(exc: BaseException) -> httpx.HTTPStatusError | None:
     return None
 
 
-def _unseen(episodes: list[dict[str, Any]], seen: set[str]) -> list[dict[str, Any]]:
-    """``episodes`` without the unavailable (null) ones and those in ``seen``, which it adds to."""
-    fresh = []
-    for ep in episodes:
-        ep_id = ep.get("id") if ep else None
-        if ep_id and ep_id not in seen:
-            seen.add(ep_id)
-            fresh.append(ep)
-    return fresh
-
-
 def _clip(text: str) -> str:
     """Fit ``text`` into ``playlists.last_run_error``."""
     if len(text) <= LAST_RUN_ERROR_MAX_LENGTH:
@@ -107,15 +89,6 @@ def spotify_playlist_description(name: str) -> str:
     return f"{name} - auto-managed by Podcast Manager"
 
 
-class EpisodeFetchError(Exception):
-    """Raised when a podcast's episodes could not be fetched from Spotify.
-
-    Previously a failed fetch was swallowed and reported as "no unplayed
-    episodes", which is indistinguishable from a genuinely empty podcast —
-    see :class:`PlaylistBuildError` for why that mattered (issue #145).
-    """
-
-
 class PlaylistBuildError(Exception):
     """Raised when a playlist's content could not be built safely.
 
@@ -124,68 +97,6 @@ class PlaylistBuildError(Exception):
     fetch, an empty build is a transient upstream failure rather than a real
     "nothing to play", so we refuse to write it (issue #145).
     """
-
-
-def parse_release_date(value: str | None) -> date:
-    """Turn Spotify's mixed-precision ``release_date`` into a comparable date.
-
-    Spotify reports ``release_date_precision`` of ``year``, ``month`` or
-    ``day`` and formats the string accordingly: ``"2024"``, ``"2024-03"`` or
-    ``"2024-03-15"``. Comparing those as raw strings puts ``"2024"`` before
-    ``"2024-03"`` before any day in March — so an episode with only a year
-    sorted ahead of everything else that year, whichever direction the
-    playlist was ordered (issue #161). Missing components round down to the
-    first month/day; an empty or unparseable value sorts as the earliest
-    possible date so it lands at a predictable end of the list.
-    """
-    if not value:
-        return date.min
-    parts = value.split("-")
-    if len(parts) > 3:
-        # Anything beyond YYYY-MM-DD is not a Spotify precision; treat it as
-        # unparseable rather than silently truncating to the first three.
-        return date.min
-    try:
-        year = int(parts[0])
-        month = int(parts[1]) if len(parts) > 1 else 1
-        day = int(parts[2]) if len(parts) > 2 else 1
-        return date(year, month, day)
-    except (ValueError, IndexError):
-        return date.min
-
-
-def listed_oldest_first(items: list[dict[str, Any] | None]) -> bool:
-    """Whether a page of a show's episodes runs oldest-first.
-
-    Spotify lists most shows newest-first, but some (serials, typically) come
-    back oldest-first, and nothing in the response says which. Code that
-    assumed newest-first read a same-day tie backwards, so Bear Hunt's Ep 2
-    played before Ep 1. The first and last dated episodes on the page decide;
-    a page without two distinct dates reads as newest-first, Spotify's usual
-    order. Undated episodes are skipped rather than compared as the earliest
-    possible date.
-    """
-    dates = [d for ep in items if ep and (d := parse_release_date(ep.get("release_date"))) != date.min]
-    return len(dates) >= 2 and dates[0] < dates[-1]
-
-
-@dataclass
-class Episode:
-    """Simplified episode data for playlist building."""
-
-    id: str
-    uri: str
-    name: str
-    release_date: str
-    duration_ms: int
-    fully_played: bool
-    show_id: str
-    show_name: str
-
-    @property
-    def release_date_key(self) -> date:
-        """Sort key for ``release_date`` that is safe across precisions."""
-        return parse_release_date(self.release_date)
 
 
 @dataclass
@@ -220,15 +131,6 @@ class AssignmentEntry:
     @property
     def position(self) -> int | None:
         return self.assignment.position
-
-
-@dataclass
-class ShowContribution:
-    """What one assignment contributed to a build: its rule and its episodes."""
-
-    show_id: str
-    rule: ResolvedRule
-    episodes: list[Episode]
 
 
 class PlaylistBuilder:
@@ -334,328 +236,17 @@ class PlaylistBuilder:
         )
         return [AssignmentEntry(podcast=podcast, assignment=assignment) for podcast, assignment in result.all()]
 
-    @staticmethod
-    def _is_listenable(ep: dict[str, Any] | None) -> bool:
-        """True for a playable, unrestricted episode."""
-        if not ep:
-            return False
-        if not ep.get("is_playable", True):
-            return False
-        restrictions = ep.get("restrictions", {})
-        return not (restrictions and restrictions.get("reason"))
-
-    @staticmethod
-    def _is_fully_played(ep: dict[str, Any]) -> bool:
-        resume_point = ep.get("resume_point") or {}
-        return bool(resume_point.get("fully_played", False))
-
-    @classmethod
-    def _is_unplayed(cls, ep: dict[str, Any] | None) -> bool:
-        """True for a playable, unrestricted episode that is not fully played."""
-        return cls._is_listenable(ep) and not cls._is_fully_played(ep)
-
     async def _load_sleep_ledger(self) -> set[str]:
         """Episode IDs a sleep build has served (see :class:`SleepEpisode`)."""
         result = await self._db.execute(select(SleepEpisode.episode_id))
         return set(result.scalars().all())
 
-    def _episode_filter(self, playlist: Playlist, ledger: set[str]) -> EpisodeFilter:
-        """What a build of ``playlist`` keeps (issue #331).
-
-        Standard: unplayed, and never served by a sleep playlist — falling
-        asleep to a finished episode makes Spotify call it partially played,
-        and it mustn't come back as new. Sleep: fully played, or served by a
-        sleep playlist before (for the same reason, Spotify no longer says
-        it's played).
-        """
-        if playlist.kind == PlaylistKind.SLEEP.value:
-            return lambda ep: self._is_listenable(ep) and (self._is_fully_played(ep) or ep.get("id") in ledger)
-        return lambda ep: self._is_unplayed(ep) and ep.get("id") not in ledger
-
-    async def _walk_from_head(
-        self,
-        spotify: SpotifyService,
-        show_id: str,
-        need: int | None,
-        first: dict[str, Any] | None = None,
-        wanted: EpisodeFilter | None = None,
-    ) -> tuple[list[dict[str, Any]], bool]:
-        """Read episodes in catalogue order from offset 0.
-
-        Stops once ``need`` wanted episodes (default: unplayed) have been seen
-        (``None`` means read everything up to the cap). ``first`` is the
-        offset-0 page when the caller has already read it. Returns
-        ``(raw_episodes, complete)`` where ``complete`` is True only if the
-        whole catalogue was read.
-        """
-        wanted = wanted or self._is_unplayed
-        items: list[dict[str, Any]] = []
-        seen: set[str] = set()
-        unplayed = 0
-        offset = 0
-        while offset < MAX_EPISODES_PER_SHOW:
-            limit = min(PAGE_SIZE, MAX_EPISODES_PER_SHOW - offset)
-            if offset == 0 and first is not None:
-                data = first
-            else:
-                data = await spotify.get_show_episodes(show_id, limit=limit, offset=offset)
-            page = data.get("items", [])
-            if not page:
-                return items, True
-            # A release between two reads shifts the offsets, so a page can
-            # repeat the end of the one before it.
-            fresh = _unseen(page, seen)
-            items.extend(fresh)
-            offset += len(page)
-            unplayed += sum(1 for ep in fresh if wanted(ep))
-            if need is not None and unplayed >= need:
-                return items, not data.get("next")
-            if not data.get("next"):
-                return items, True
-        return items, False
-
-    async def _walk_from_tail(
-        self,
-        spotify: SpotifyService,
-        show_id: str,
-        need: int,
-        first: dict[str, Any],
-        wanted: EpisodeFilter | None = None,
-    ) -> tuple[list[dict[str, Any]], bool]:
-        """Read episodes from the *end* of the catalogue until ``need`` wanted are found.
-
-        Spotify only pages from the head of a show's listing, so the episodes
-        at the far end (the oldest of a newest-first show, the newest of an
-        oldest-first one) would otherwise mean reading the whole catalogue.
-        ``first`` is the offset-0 page and gives ``total``; pages are then
-        read backwards from the tail. The result keeps the catalogue order;
-        ``complete`` is True when the head and tail reads met (the whole
-        catalogue was seen).
-
-        The cap applies to the tail candidates only, and the head page is
-        only merged in when the reads met. If the walk stops short, the
-        unread middle sits between the head and the tail, so the head must
-        not compete for the tail's end. It would be trimmed in ahead of
-        episodes we never looked at.
-
-        An empty tail page means ``total`` overstated the catalogue (episodes
-        counted but not returnable, e.g. outside the user's market); the walk
-        then falls back to reading from the head (``_walk_from_head_fallback``)
-        rather than returning nothing.
-        """
-        wanted = wanted or self._is_unplayed
-        head: list[dict[str, Any]] = list(first.get("items", []))
-        total = first.get("total")
-        if not isinstance(total, int) or total <= len(head) or not first.get("next"):
-            return head, True
-
-        covered_end = len(head)  # indices [0, covered_end) are in ``head``
-        tail: list[dict[str, Any]] = []
-        unplayed = 0
-        end = total  # exclusive index of the unread region
-        while end > covered_end and len(tail) < MAX_EPISODES_PER_SHOW:
-            start = max(end - PAGE_SIZE, covered_end)
-            data = await spotify.get_show_episodes(show_id, limit=end - start, offset=start)
-            page = data.get("items", [])
-            if not page:
-                # ``total`` promised episodes this offset doesn't return —
-                # typically ones not available in the user's market. The
-                # tail can't be located from ``total``, so read forwards
-                # instead of letting the show silently contribute nothing.
-                return await self._walk_from_head_fallback(spotify, show_id)
-            tail = page + tail  # keep catalogue order overall
-            unplayed += sum(1 for ep in page if wanted(ep))
-            end = start
-            if unplayed >= need:
-                break
-
-        complete = end <= covered_end
-        candidates = head + tail if complete else tail
-
-        # A release between two reads shifts offsets by one; drop any
-        # episode seen twice rather than double-adding it.
-        return _unseen(candidates, set()), complete
-
-    async def _walk_from_head_fallback(
-        self, spotify: SpotifyService, show_id: str
-    ) -> tuple[list[dict[str, Any]], bool]:
-        """Tail-walk fallback: read the catalogue forwards, up to the cap.
-
-        Used when a tail page came back empty, i.e. ``total`` overstates what
-        Spotify will actually return. Reading from the head until ``next`` runs
-        out finds the real end. Past the cap the result is the newest
-        :data:`MAX_EPISODES_PER_SHOW` episodes, the best available.
-
-        Raises:
-            EpisodeFetchError: nothing came back at all, so the show is
-                reported as failed rather than as having no episodes.
-        """
-        logger.warning(f"Show {show_id}: tail page empty below the reported total; reading from the head instead")
-        items, complete = await self._walk_from_head(spotify, show_id, None)
-        if not items:
-            raise EpisodeFetchError(f"show {show_id} returned no episodes despite a non-zero total")
-        return items, complete
-
     async def _fetch_unplayed(
-        self,
-        podcast: Podcast,
-        *,
-        need: int | None,
-        from_oldest: bool,
-        wanted: EpisodeFilter | None = None,
+        self, podcast: Podcast, *, need: int | None, from_oldest: bool, wanted: EpisodeFilter | None = None
     ) -> list[Episode]:
-        """Fetch a show's unplayed episodes, reading only as much as the rule needs.
-
-        ``wanted`` replaces "unplayed" as the test of what to keep — a sleep
-        playlist keeps played episodes instead (see :meth:`_episode_filter`).
-
-        Args:
-            podcast: The podcast to fetch for.
-            need: How many unplayed episodes the caller wants, or ``None`` for
-                all (up to :data:`MAX_EPISODES_PER_SHOW`).
-            from_oldest: The rule wants the oldest unplayed episodes (a
-                serial's "next unfinished") rather than the newest. With a
-                ``need``, the walk reads from whichever end of the listing
-                holds them (see :func:`listed_oldest_first`).
-
-        Returns:
-            Unplayed, playable episodes newest-first, whichever way Spotify
-            lists the show. The caller sorts and trims; this method only
-            bounds the read.
-
-        Raises:
-            EpisodeFetchError: if Spotify could not be reached or refused the
-                request. Callers must distinguish this from an empty result —
-                returning ``[]`` here used to let a transient outage clear the
-                user's playlist (issue #145).
-        """
+        """:func:`fetch_episodes` with this build's Spotify client."""
         spotify = await self._get_spotify_client()
-
-        try:
-            first = await spotify.get_show_episodes(podcast.spotify_id, limit=PAGE_SIZE, offset=0)
-            oldest_first = listed_oldest_first(first.get("items", []))
-            # The wanted episodes are at the far end of the listing when the
-            # rule's direction and the listing's disagree.
-            if need is not None and from_oldest != oldest_first:
-                raw, complete = await self._walk_from_tail(spotify, podcast.spotify_id, need, first, wanted)
-            else:
-                raw, complete = await self._walk_from_head(spotify, podcast.spotify_id, need, first, wanted)
-        except Exception as e:
-            logger.error(f"Failed to fetch episodes for {podcast.name}: {e}")
-            raise EpisodeFetchError(f"{podcast.name}: {e}") from e
-
-        if oldest_first:
-            raw = raw[::-1]
-
-        wanted = wanted or self._is_unplayed
-        kept = [
-            Episode(
-                id=ep["id"],
-                uri=ep.get("uri") or f"spotify:episode:{ep['id']}",
-                name=ep.get("name", ""),
-                release_date=ep.get("release_date", ""),
-                duration_ms=ep.get("duration_ms", 0),
-                fully_played=self._is_fully_played(ep),
-                show_id=podcast.spotify_id,
-                show_name=podcast.name,
-            )
-            for ep in raw
-            if wanted(ep)
-        ]
-
-        # Record the real count as a by-product, but only when the walk saw
-        # the whole catalogue (issue #155). A limited rule reads a slice and
-        # must not overwrite the count with a partial number. The timestamp
-        # lets the UIs say how old the count is (issue #241).
-        # Spotify's own count, whatever this build keeps.
-        if complete:
-            podcast.unplayed_episodes = sum(1 for ep in raw if self._is_unplayed(ep))
-            podcast.unplayed_counted_at = datetime.now(UTC)
-
-        return kept
-
-    @staticmethod
-    def sort_within_show(episodes: list[Episode], pick_from: PickFrom) -> list[Episode]:
-        """Order one show's episodes the way its rule says they are listened to.
-
-        ``episodes`` arrive newest-first (``_fetch_unplayed`` turns an
-        oldest-first listing round), and that order is the only thing that
-        separates episodes released on the same day: a serial that drops
-        parts 1 and 2 together has part 2 first. The
-        sorts are stable, so ties keep that order when picking newest and
-        must be read from the reversed list when picking oldest; sorting the
-        list as given put part 2 ahead of part 1, and a limit of one then
-        skipped part 1 altogether.
-        """
-        if pick_from in (PickFrom.NEWEST, PickFrom.RANDOM):
-            # Random picks are sampled after this; newest-first is just a
-            # deterministic starting point.
-            return sorted(episodes, key=lambda e: e.release_date_key, reverse=True)
-        return sorted(reversed(episodes), key=lambda e: e.release_date_key)
-
-    @staticmethod
-    def assemble(
-        contributions: list[ShowContribution],
-        arrangement: str,
-        date_direction: str,
-        rng: random.Random | None = None,
-    ) -> list[Episode]:
-        """Assemble per-show contributions into the final playlist order.
-
-        ``by_position`` concatenates the groups as given (assignment order).
-        ``by_date`` merges everything by release date in ``date_direction``;
-        a show whose rule resolved to ``oldest`` then keeps the slots it won
-        in the merge but fills them oldest-first, so a serial is never played
-        out of order. ``newest`` is only a preference and follows the
-        playlist direction.
-        ``shuffle`` interleaves the shows at random but keeps each show's
-        episodes in the order its rule set, so a serial still plays in
-        sequence; ``date_direction`` is ignored. Every call draws a fresh
-        order (``rng`` is injectable for tests).
-
-        The slot refill is done explicitly rather than by grouping a sorted
-        list — a show's episodes are rarely adjacent after a date merge, which
-        is what silently broke ``itertools.groupby`` before (issue #146).
-
-        Each group arrives in its rule's order (see :meth:`sort_within_show`),
-        which already settles same-day ties; the merge starts from every
-        group oldest-first and reverses the whole list for ``newest_first``,
-        so those ties are never re-decided by the date sort.
-        """
-        if arrangement == Arrangement.BY_POSITION.value:
-            return [episode for group in contributions for episode in group.episodes]
-
-        if arrangement == Arrangement.SHUFFLE.value:
-            # Shuffle one token per episode, then take each show's next episode
-            # in token order: a uniformly random interleaving that never
-            # reorders episodes within a show.
-            rng = rng or random.Random()
-            queues = [iter(group.episodes) for group in contributions]
-            tokens = [i for i, group in enumerate(contributions) for _ in group.episodes]
-            rng.shuffle(tokens)
-            return [next(queues[i]) for i in tokens]
-
-        oldest_first_groups = [
-            (group, group.episodes if group.rule.pick_from == PickFrom.OLDEST else group.episodes[::-1])
-            for group in contributions
-        ]
-        ordered = sorted(
-            (episode for _, episodes in oldest_first_groups for episode in episodes),
-            key=lambda e: (e.release_date_key, e.show_id),
-        )
-        if date_direction != DateDirection.NEWEST_FIRST.value:
-            return ordered
-        ordered.reverse()
-
-        for group, oldest_first in oldest_first_groups:
-            if group.rule.pick_from != PickFrom.OLDEST:
-                continue
-            slots = [i for i, episode in enumerate(ordered) if episode.show_id == group.show_id]
-            if len(slots) < 2:
-                continue
-            for slot, episode in zip(slots, oldest_first, strict=True):
-                ordered[slot] = episode
-        return ordered
+        return await fetch_episodes(spotify, podcast, need=need, from_oldest=from_oldest, wanted=wanted)
 
     async def _build_playlist_content(self, playlist: Playlist) -> tuple[list[str], list[str]]:
         """Build playlist content, reporting which podcasts failed to fetch.
@@ -680,7 +271,7 @@ class PlaylistBuilder:
 
         contributions: list[ShowContribution] = []
         failed_podcasts: list[str] = []
-        wanted = self._episode_filter(playlist, await self._load_sleep_ledger())
+        wanted = episode_filter(playlist, await self._load_sleep_ledger())
 
         for entry in entries:
             podcast = entry.podcast
@@ -700,7 +291,7 @@ class PlaylistBuilder:
                 failed_podcasts.append(podcast.name)
                 continue
 
-            episodes = self.sort_within_show(episodes, rule.pick_from)
+            episodes = sort_within_show(episodes, rule.pick_from)
             if sampled:
                 episodes = self._rng.sample(
                     episodes, len(episodes) if rule.unlimited else min(rule.episode_limit, len(episodes))
@@ -722,7 +313,7 @@ class PlaylistBuilder:
                 f"of {len(entries)} podcast(s): {', '.join(failed_podcasts)}"
             )
 
-        ordered = self.assemble(contributions, playlist.arrangement, playlist.date_direction)
+        ordered = assemble(contributions, playlist.arrangement, playlist.date_direction)
         return [ep.uri for ep in ordered], failed_podcasts
 
     async def _ensure_spotify_playlist(self, playlist: Playlist) -> str:

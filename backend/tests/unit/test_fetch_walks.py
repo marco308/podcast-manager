@@ -14,7 +14,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.models.playlist import PickFrom
-from app.services.playlist_builder import EpisodeFetchError, PlaylistBuilder, listed_oldest_first
+from app.services.episode_fetch import EpisodeFetchError
+from app.services.playlist_builder import PlaylistBuilder
+from app.services.playlist_ordering import listed_oldest_first, sort_within_show
 
 
 def _ep(i, *, played=False):
@@ -297,9 +299,9 @@ class TestSameDaySerialListedOldestFirst:
     async def test_parts_play_in_order(self, listing):
         builder = _builder(ListingSpotify(listing))
         episodes = await builder._fetch_unplayed(_podcast(), need=2, from_oldest=True)
-        oldest = PlaylistBuilder.sort_within_show(episodes, PickFrom.OLDEST)
+        oldest = sort_within_show(episodes, PickFrom.OLDEST)
         assert [e.id for e in oldest] == ["trailer", "ep1", "ep2", "ep3"]
-        assert [e.id for e in PlaylistBuilder.sort_within_show(episodes, PickFrom.NEWEST)] == [
+        assert [e.id for e in sort_within_show(episodes, PickFrom.NEWEST)] == [
             "ep3",
             "ep2",
             "ep1",

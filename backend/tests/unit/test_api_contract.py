@@ -30,6 +30,7 @@ from app.models import Playlist, PlaylistPodcast, Podcast, User
 from app.rate_limit import limiter
 from app.routers import auth as auth_module
 from app.routers import jobs as jobs_module
+from app.routers import playlist_runs as playlist_runs_module
 from app.routers import playlists as playlists_module
 from app.routers import podcasts as podcasts_module
 from app.routers.auth import get_current_session, get_current_user_id, validate_csrf_token
@@ -72,7 +73,7 @@ def _limiter_disabled():
 
 def _router_app() -> FastAPI:
     app = FastAPI()
-    for module in (playlists_module, podcasts_module, jobs_module, auth_module):
+    for module in (playlists_module, playlist_runs_module, podcasts_module, jobs_module, auth_module):
         app.include_router(module.router)
     app.dependency_overrides[get_current_user_id] = lambda: 1
     app.dependency_overrides[validate_csrf_token] = lambda: SESSION
@@ -230,8 +231,8 @@ def _fake_builder(monkeypatch, *, update=None, update_all=None):
     builder = MagicMock()
     builder.update_playlist = AsyncMock(return_value=update)
     builder.update_all_playlists = AsyncMock(return_value=update_all)
-    monkeypatch.setattr(playlists_module, "PlaylistBuilder", MagicMock(return_value=builder))
-    monkeypatch.setattr(playlists_module, "TokenManager", MagicMock())
+    monkeypatch.setattr(playlist_runs_module, "PlaylistBuilder", MagicMock(return_value=builder))
+    monkeypatch.setattr(playlist_runs_module, "TokenManager", MagicMock())
 
 
 class TestRunShapes:

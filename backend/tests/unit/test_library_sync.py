@@ -1,7 +1,7 @@
 """The library sync as a scheduled, shared, serialised job (issue #240).
 
 The reconcile itself — marking, the grace period, what counts as a complete
-walk — is issue #155's and is covered by ``test_sync_podcasts_issue155.py``,
+walk — is issue #155's and is covered by ``test_library_reconcile.py``,
 which still drives it through ``POST /podcasts/sync``. This file covers what
 #240 adds on top:
 

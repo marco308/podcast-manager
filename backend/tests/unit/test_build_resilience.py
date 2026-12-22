@@ -24,7 +24,8 @@ import httpx
 import pytest
 
 from app.jobs import scheduler, sync_log
-from app.services.playlist_builder import EpisodeFetchError, PlaylistBuilder
+from app.services.episode_fetch import EpisodeFetchError
+from app.services.playlist_builder import PlaylistBuilder
 from app.services.spotify import MAX_RETRIES, MAX_RETRY_AFTER_SECONDS, PlaylistTruncatedError, SpotifyService
 
 ITEMS_URL = "https://api.spotify.com/v1/playlists/p1/items"

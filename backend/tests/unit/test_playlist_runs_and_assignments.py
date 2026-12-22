@@ -25,8 +25,9 @@ from app.database import Base
 from app.jobs import locks
 from app.models import Playlist, PlaylistPodcast, Podcast, User
 from app.rate_limit import limiter
-from app.routers import playlists as playlists_module
-from app.routers.playlists import add_podcasts_to_playlist, run_all_playlist_updates
+from app.routers import playlist_runs as playlist_runs_module
+from app.routers.playlist_runs import run_all_playlist_updates
+from app.routers.playlists import add_podcasts_to_playlist
 from app.schemas.playlist import (
     PlaylistCreate,
     PlaylistPodcastAdd,
@@ -119,14 +120,14 @@ class TestRunAllErrorReporting:
         ]
         builder = MagicMock()
         builder.update_all_playlists = AsyncMock(return_value=results)
-        monkeypatch.setattr(playlists_module, "PlaylistBuilder", MagicMock(return_value=builder))
-        monkeypatch.setattr(playlists_module, "TokenManager", MagicMock())
+        monkeypatch.setattr(playlist_runs_module, "PlaylistBuilder", MagicMock(return_value=builder))
+        monkeypatch.setattr(playlist_runs_module, "TokenManager", MagicMock())
 
         try:
             async with maker() as db:
                 db.add(_user())
                 await db.commit()
-                with caplog.at_level(logging.ERROR, logger="app.routers.playlists"):
+                with caplog.at_level(logging.ERROR, logger="app.routers.playlist_runs"):
                     response = await run_all_playlist_updates(
                         request=MagicMock(),
                         session=SimpleNamespace(user_id=1),

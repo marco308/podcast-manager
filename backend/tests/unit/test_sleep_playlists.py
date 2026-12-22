@@ -19,6 +19,7 @@ from app.models.playlist import Arrangement, PickFrom, PlaylistKind
 from app.routers.playlists import create_playlist, update_playlist, update_playlist_podcast
 from app.schemas.playlist import AssignmentOverrideUpdate, PlaylistCreate, PlaylistUpdate
 from app.services.assignment_rules import resolve_rule
+from app.services.episode_fetch import episode_filter
 from app.services.playlist_builder import AssignmentEntry, PlaylistBuilder
 
 SESSION = SimpleNamespace(user_id=1)
@@ -55,16 +56,14 @@ async def db():
 
 class TestEpisodeFilter:
     def test_standard_keeps_unplayed_not_served_by_sleep(self):
-        builder = PlaylistBuilder(AsyncMock(), MagicMock())
-        wanted = builder._episode_filter(SimpleNamespace(kind="standard"), {"slept"})
+        wanted = episode_filter(SimpleNamespace(kind="standard"), {"slept"})
         assert wanted(_ep("new", played=False))
         assert not wanted(_ep("done", played=True))
         # Falling asleep to it made Spotify call it partially played again.
         assert not wanted(_ep("slept", played=False))
 
     def test_sleep_keeps_played_and_ledger_episodes(self):
-        builder = PlaylistBuilder(AsyncMock(), MagicMock())
-        wanted = builder._episode_filter(SimpleNamespace(kind="sleep"), {"slept"})
+        wanted = episode_filter(SimpleNamespace(kind="sleep"), {"slept"})
         assert wanted(_ep("done", played=True))
         assert wanted(_ep("slept", played=False))
         assert not wanted(_ep("new", played=False))

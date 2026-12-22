@@ -12,8 +12,9 @@ import httpx
 import pytest
 
 from app.jobs.cleanup import _played_uris_from_items
+from app.services.episode_fetch import walk_from_head
 from app.services.library_sync import sync_library
-from app.services.playlist_builder import PlaylistBuilder, describe_build_failure
+from app.services.playlist_builder import describe_build_failure
 from app.services.spotify import (
     HTTP_TIMEOUT,
     MAX_RETRIES,
@@ -139,8 +140,7 @@ async def test_episode_repeated_across_pages_is_counted_once():
     spotify.get_show_episodes = AsyncMock(
         side_effect=[{"items": newest, "next": "more"}, {"items": second, "next": None}]
     )
-    builder = PlaylistBuilder(MagicMock(), MagicMock(id=1), token_manager=MagicMock())
-    items, complete = await builder._walk_from_head(spotify, "s", None)
+    items, complete = await walk_from_head(spotify, "s", None)
     assert [ep["id"] for ep in items] == [f"e{i}" for i in range(51)]
     assert complete
 

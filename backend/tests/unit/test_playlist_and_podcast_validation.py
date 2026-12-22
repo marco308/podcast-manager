@@ -30,6 +30,8 @@ from sqlalchemy.pool import StaticPool
 from app.database import Base, get_db
 from app.jobs import locks
 from app.models import PickFrom, Playlist, PlaylistPodcast, Podcast, User
+from app.routers import _deps as deps_module
+from app.routers import playlist_runs as playlist_runs_module
 from app.routers import playlists as playlists_module
 from app.routers import podcasts as podcasts_module
 from app.routers.auth import get_current_user_id, validate_csrf_token
@@ -218,6 +220,7 @@ class TestOversizedIds:
     def client(self):
         app = FastAPI()
         app.include_router(playlists_module.router)
+        app.include_router(playlist_runs_module.router)
         app.include_router(podcasts_module.router)
 
         async def no_db():
@@ -297,7 +300,7 @@ class TestUnfollowTakesTheSyncLock:
 class TestDeleteTakesTheWriteLock:
     @pytest.mark.asyncio
     async def test_busy_rebuild_is_409_and_the_row_stays(self, db, monkeypatch):
-        monkeypatch.setattr(playlists_module, "WRITE_LOCK_WAIT_SECONDS", 0.05)
+        monkeypatch.setattr(deps_module, "WRITE_LOCK_WAIT_SECONDS", 0.05)
         await locks.playlist_write_lock.acquire()
         try:
             with pytest.raises(HTTPException) as exc:

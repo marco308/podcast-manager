@@ -12,7 +12,7 @@ from datetime import date
 
 from app.models.playlist import Arrangement, DateDirection, PickFrom
 from app.services.assignment_rules import ResolvedRule
-from app.services.playlist_builder import Episode, PlaylistBuilder, ShowContribution, parse_release_date
+from app.services.playlist_ordering import Episode, ShowContribution, assemble, parse_release_date, sort_within_show
 
 
 def _episode(name, release_date, show_id="show"):
@@ -101,25 +101,25 @@ class TestSortEpisodes:
         # newest-first order, so a tie is read backwards for oldest-first.
         a = _episode("a", "2024-01-01")
         b = _episode("b", "2024")
-        assert _names(PlaylistBuilder.sort_within_show([a, b], PickFrom.OLDEST)) == ["b", "a"]
-        assert _names(PlaylistBuilder.sort_within_show([b, a], PickFrom.OLDEST)) == ["a", "b"]
-        assert _names(PlaylistBuilder.sort_within_show([a, b], PickFrom.NEWEST)) == ["a", "b"]
+        assert _names(sort_within_show([a, b], PickFrom.OLDEST)) == ["b", "a"]
+        assert _names(sort_within_show([b, a], PickFrom.OLDEST)) == ["a", "b"]
+        assert _names(sort_within_show([a, b], PickFrom.NEWEST)) == ["a", "b"]
 
     def test_same_day_serial_parts_play_in_order(self):
         # A serial dropping parts 1 and 2 on one day: Spotify lists part 2
         # first. Oldest-first with a limit must pick part 1, not part 2.
         catalogue = [_episode("part2", "2024-10-29"), _episode("part1", "2024-10-29"), _episode("intro", "2024-02-14")]
-        oldest = PlaylistBuilder.sort_within_show(catalogue, PickFrom.OLDEST)
+        oldest = sort_within_show(catalogue, PickFrom.OLDEST)
         assert _names(oldest) == ["intro", "part1", "part2"]
         assert _names(oldest[:2]) == ["intro", "part1"]
-        assert _names(PlaylistBuilder.sort_within_show(catalogue, PickFrom.NEWEST)) == ["part2", "part1", "intro"]
+        assert _names(sort_within_show(catalogue, PickFrom.NEWEST)) == ["part2", "part1", "intro"]
 
     def test_sequential_is_oldest_first_across_precisions(self):
-        result = PlaylistBuilder.sort_within_show(list(MIXED), PickFrom.OLDEST)
+        result = sort_within_show(list(MIXED), PickFrom.OLDEST)
         assert _names(result) == OLDEST_FIRST
 
     def test_non_sequential_is_newest_first_across_precisions(self):
-        result = PlaylistBuilder.sort_within_show(list(MIXED), PickFrom.NEWEST)
+        result = sort_within_show(list(MIXED), PickFrom.NEWEST)
         assert _names(result) == list(reversed(OLDEST_FIRST))
 
     def test_raw_string_order_would_have_been_wrong(self):
@@ -130,22 +130,22 @@ class TestSortEpisodes:
         a = _episode("a", "2024-1")  # sloppy month, parses to 2024-01-01
         b = _episode("b", "2024-02-10")
         assert "2024-1" > "2024-02-10"  # string order says a is newer
-        result = PlaylistBuilder.sort_within_show([a, b], PickFrom.OLDEST)
+        result = sort_within_show([a, b], PickFrom.OLDEST)
         assert _names(result) == ["a", "b"]  # date order says a is older
 
 
 class TestAssembly:
     def test_by_date_asc_and_desc(self):
         groups = [_contribution("show", MIXED)]
-        asc = PlaylistBuilder.assemble(groups, Arrangement.BY_DATE.value, DateDirection.OLDEST_FIRST.value)
-        desc = PlaylistBuilder.assemble(groups, Arrangement.BY_DATE.value, DateDirection.NEWEST_FIRST.value)
+        asc = assemble(groups, Arrangement.BY_DATE.value, DateDirection.OLDEST_FIRST.value)
+        desc = assemble(groups, Arrangement.BY_DATE.value, DateDirection.NEWEST_FIRST.value)
         assert _names(asc) == OLDEST_FIRST
         assert _names(desc) == list(reversed(OLDEST_FIRST))
 
     def test_oldest_show_slots_in_newest_first_merge_use_parsed_dates(self):
         seq = [_episode("s_year", "2024", "seq"), _episode("s_day", "2024-03-15", "seq")]
         news = [_episode("n_day", "2024-02-01", "news")]
-        result = PlaylistBuilder.assemble(
+        result = assemble(
             [_contribution("seq", seq, PickFrom.OLDEST), _contribution("news", news)],
             Arrangement.BY_DATE.value,
             DateDirection.NEWEST_FIRST.value,
@@ -155,23 +155,23 @@ class TestAssembly:
         assert _names(result) == ["s_year", "n_day", "s_day"]
 
     def test_same_day_ties_survive_the_date_merge(self):
-        serial = PlaylistBuilder.sort_within_show(
+        serial = sort_within_show(
             [_episode("s2", "2024-10-29", "seq"), _episode("s1", "2024-10-29", "seq")], PickFrom.OLDEST
         )
-        news = PlaylistBuilder.sort_within_show(
+        news = sort_within_show(
             [_episode("n2", "2024-10-29", "news"), _episode("n1", "2024-10-29", "news")], PickFrom.NEWEST
         )
         groups = [_contribution("seq", serial, PickFrom.OLDEST), _contribution("news", news)]
-        asc = PlaylistBuilder.assemble(groups, Arrangement.BY_DATE.value, DateDirection.OLDEST_FIRST.value)
-        desc = PlaylistBuilder.assemble(groups, Arrangement.BY_DATE.value, DateDirection.NEWEST_FIRST.value)
+        asc = assemble(groups, Arrangement.BY_DATE.value, DateDirection.OLDEST_FIRST.value)
+        desc = assemble(groups, Arrangement.BY_DATE.value, DateDirection.NEWEST_FIRST.value)
         # show_id breaks the cross-show tie ("news" < "seq"); within a show the
         # catalogue order holds, and the serial is oldest-first either way.
         assert _names(asc) == ["n1", "n2", "s1", "s2"]
         assert _names(desc) == ["s1", "s2", "n2", "n1"]
 
     def test_by_position_keeps_the_within_show_order_it_is_given(self):
-        ordered = PlaylistBuilder.sort_within_show(list(MIXED), PickFrom.OLDEST)
-        result = PlaylistBuilder.assemble(
+        ordered = sort_within_show(list(MIXED), PickFrom.OLDEST)
+        result = assemble(
             [_contribution("show", ordered, PickFrom.OLDEST)],
             Arrangement.BY_POSITION.value,
             DateDirection.NEWEST_FIRST.value,

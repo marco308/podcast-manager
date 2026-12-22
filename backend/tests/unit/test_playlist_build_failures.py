@@ -13,12 +13,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.models.playlist import ALL_EPISODES, Arrangement, DateDirection, Playlist
-from app.services.playlist_builder import (
-    AssignmentEntry,
-    EpisodeFetchError,
-    PlaylistBuilder,
-    PlaylistBuildError,
-)
+from app.services.episode_fetch import EpisodeFetchError
+from app.services.playlist_builder import AssignmentEntry, PlaylistBuilder, PlaylistBuildError
 
 
 def _make_playlist(default_episode_limit=ALL_EPISODES):
