@@ -20,7 +20,7 @@ RUN npm run build
 # Production stage. A versioned tag (1.31 = current mainline, which is what
 # the bare `alpine` tag tracks) rather than `nginx:alpine`, so Dependabot can
 # see and propose the next version instead of it changing silently on rebuild.
-FROM nginx:1.31-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
+FROM nginx:1.31-alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
 
 # Copy built assets from builder
 COPY --from=builder /app/dist /usr/share/nginx/html
