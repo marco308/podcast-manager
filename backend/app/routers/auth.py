@@ -165,6 +165,15 @@ MOBILE_CHALLENGE_COOKIE = "mobile_code_challenge"
 ALLOWED_REDIRECT_SCHEMES: set[str] = {"podcastmanager"}
 
 
+def _allowed_redirect_scheme(requested: str | None) -> str | None:
+    """The allowlisted scheme equal to ``requested``, or None.
+
+    Returns the allowlist's own string, never the caller's, so what goes into
+    a cookie or a redirect is always one of our constants.
+    """
+    return next((scheme for scheme in ALLOWED_REDIRECT_SCHEMES if scheme == requested), None)
+
+
 class LoginFailed(Exception):
     """A login that can't be completed; ``code`` tells the client why.
 
@@ -218,13 +227,14 @@ async def login(
             Only meaningful together with ``redirect_scheme``.
     """
     # Validate redirect_scheme against allowlist to prevent credential leakage
-    if redirect_scheme is not None and redirect_scheme not in ALLOWED_REDIRECT_SCHEMES:
+    mobile_scheme = _allowed_redirect_scheme(redirect_scheme)
+    if redirect_scheme is not None and mobile_scheme is None:
         raise HTTPException(
             status_code=400,
             detail=f"Invalid redirect_scheme. Allowed schemes: {', '.join(sorted(ALLOWED_REDIRECT_SCHEMES))}",
         )
 
-    if code_challenge is not None and (redirect_scheme is None or not is_valid_code_challenge(code_challenge)):
+    if code_challenge is not None and (mobile_scheme is None or not is_valid_code_challenge(code_challenge)):
         raise HTTPException(
             status_code=400,
             detail="Invalid code_challenge. Send BASE64URL(SHA256(code_verifier)) together with redirect_scheme.",
@@ -250,8 +260,8 @@ async def login(
     # Whatever this login doesn't set is cleared: left over from an app login
     # abandoned in the same browser, it would send this one to the app too
     # (issue #436).
-    if redirect_scheme:
-        response.set_cookie(key=MOBILE_REDIRECT_COOKIE, value=redirect_scheme, **state_cookie_settings)
+    if mobile_scheme:
+        response.set_cookie(key=MOBILE_REDIRECT_COOKIE, value=mobile_scheme, **state_cookie_settings)
     else:
         _clear_oauth_cookies(response, MOBILE_REDIRECT_COOKIE)
     if code_challenge:
@@ -336,9 +346,9 @@ async def callback(
     # when COOKIE_DOMAIN spans subdomains — a planted value would exfiltrate
     # the single-use exchange code to an arbitrary URL scheme (issue #172).
     # Ignore it and fall through to the web flow; the cookie is deleted below.
-    if mobile_redirect_scheme is not None and mobile_redirect_scheme not in ALLOWED_REDIRECT_SCHEMES:
+    mobile_scheme = _allowed_redirect_scheme(mobile_redirect_scheme)
+    if mobile_redirect_scheme is not None and mobile_scheme is None:
         logger.warning(f"Ignoring disallowed mobile redirect scheme cookie: {mobile_redirect_scheme!r}")
-        mobile_redirect_scheme = None
 
     try:
         return await _complete_login(
@@ -347,7 +357,7 @@ async def callback(
             error=error,
             oauth_state=oauth_state,
             oauth_verifier=oauth_verifier,
-            mobile_redirect_scheme=mobile_redirect_scheme,
+            mobile_redirect_scheme=mobile_scheme,
             mobile_code_challenge=mobile_code_challenge,
             db=db,
             session_service=session_service,
@@ -360,7 +370,7 @@ async def callback(
         failure = "login_failed"
 
     await db.rollback()
-    target = f"{mobile_redirect_scheme}://auth/callback" if mobile_redirect_scheme else f"{settings.FRONTEND_URL}/login"
+    target = f"{mobile_scheme}://auth/callback" if mobile_scheme else f"{settings.FRONTEND_URL}/login"
     response = RedirectResponse(url=f"{target}?error={failure}", status_code=302)
     _clear_oauth_cookies(response)
     return response
@@ -383,7 +393,8 @@ async def _complete_login(
     # breaks so it can't forge extra log lines.
     if error:
         error = error.replace("\r", " ").replace("\n", " ")
-    logger.info(f"Callback received: code={'present' if code else 'missing'}, error={error}")
+    # Its text is logged once, escaped, with the LoginFailed below.
+    logger.info(f"Callback received: code={'present' if code else 'missing'}, error={'present' if error else 'none'}")
 
     if error:
         raise LoginFailed("access_denied" if error == "access_denied" else "login_failed", f"Spotify said {error!r}")
